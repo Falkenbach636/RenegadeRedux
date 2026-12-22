@@ -1,21 +1,6 @@
 name: Documentation
 
-on:
-  push:
-    branches: [main]
-    paths:
-      - 'Code/**'
-      - 'docs/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/docs.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'Code/**'
-      - 'docs/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/docs.yml'
-  workflow_dispatch:
+on: workflow_dispatch  # by hand only in this fork
 
 permissions:
   contents: read
