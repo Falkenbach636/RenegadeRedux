@@ -52,6 +52,9 @@
 #include "assetmgr.h"
 
 RectClass							Render2DClass::ScreenResolution( 0,0,0,0 );
+RectClass							Render2DClass::ScaledResolution( 0,0,0,0 );
+float								Render2DClass::UIScale = 1.0f;
+bool								Render2DClass::UIScaleActive = false;
 
 
 /*
@@ -63,7 +66,7 @@ Render2DClass::Render2DClass( TextureClass* tex ) :
 	Texture(0),
 	ZValue(0),
 	IsHidden( false ),
-	Indices(sizeof(PreAllocatedIndices)/sizeof(unsigned short),PreAllocatedIndices),
+	Indices(sizeof(PreAllocatedIndices)/sizeof(unsigned int),PreAllocatedIndices),
 	Vertices(sizeof(PreAllocatedVertices)/sizeof(Vector2),PreAllocatedVertices),
 	UVCoordinates(sizeof(PreAllocatedUVCoordinates)/sizeof(Vector2),PreAllocatedUVCoordinates),
 	Colors(sizeof(PreAllocatedColors)/sizeof(unsigned int),PreAllocatedColors)
@@ -78,9 +81,24 @@ Render2DClass::~Render2DClass()
 	REF_PTR_RELEASE(Texture);
 }
 
+static float UIScaleRequest = 1.0f;		// <= 0: automatic (screen height / 720)
+
+void	Render2DClass::Set_UI_Scale( float scale )
+{
+	UIScaleRequest = scale;
+	Set_Screen_Resolution( ScreenResolution );
+}
+
 void	Render2DClass::Set_Screen_Resolution( const RectClass & screen )
 {
 	ScreenResolution = screen;
+	if ( UIScaleRequest <= 0.0f ) {
+		// Automatic: the HUD's pixel sizes look right at about 720 lines; quarter steps.
+		UIScale = WWMath::Max( 1.0f, WWMath::Floor( screen.Height() / 720.0f * 4.0f + 0.5f ) / 4.0f );
+	} else {
+		UIScale = WWMath::Clamp( UIScaleRequest, 0.5f, 4.0f );
+	}
+	ScaledResolution = RectClass( screen.Left, screen.Top, screen.Left + screen.Width() / UIScale, screen.Top + screen.Height() / UIScale );
 #if 0
 	// Fool into pixel doubling  - Byon..
 	if ( screen.Width() >= 1280 ) {
@@ -355,36 +373,36 @@ void	Render2DClass::Internal_Add_Quad_HColors( unsigned int color1, unsigned int
 
 void	Render2DClass::Internal_Add_Quad_Indicies( int start_vert_index, bool backfaced )
 {
-	unsigned short * indices;
+	unsigned int * indices;
 
 	if (backfaced ^ (CoordinateScale.X * CoordinateScale.Y > 0)) {
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 1);
+		*indices = static_cast<unsigned int>(start_vert_index + 1);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 0);
+		*indices = static_cast<unsigned int>(start_vert_index + 0);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 2);
+		*indices = static_cast<unsigned int>(start_vert_index + 2);
 
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 1);
+		*indices = static_cast<unsigned int>(start_vert_index + 1);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 2);
+		*indices = static_cast<unsigned int>(start_vert_index + 2);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 3);
+		*indices = static_cast<unsigned int>(start_vert_index + 3);
 	} else {
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 0);
+		*indices = static_cast<unsigned int>(start_vert_index + 0);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 1);
+		*indices = static_cast<unsigned int>(start_vert_index + 1);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 2);
+		*indices = static_cast<unsigned int>(start_vert_index + 2);
 
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 2);
+		*indices = static_cast<unsigned int>(start_vert_index + 2);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 1);
+		*indices = static_cast<unsigned int>(start_vert_index + 1);
 		indices=Indices.Uninitialized_Add();
-		*indices = static_cast<unsigned short>(start_vert_index + 3);
+		*indices = static_cast<unsigned int>(start_vert_index + 3);
 	}
 
 }
@@ -478,9 +496,9 @@ void	Render2DClass::Add_Tri( const Vector2 & v0, const Vector2 & v1, const Vecto
 	*Colors.Uninitialized_Add()=color;
 
 	// Add the faces
-	*Indices.Uninitialized_Add()=static_cast<unsigned short>(old_vert_count + 0);
-	*Indices.Uninitialized_Add()=static_cast<unsigned short>(old_vert_count + 1);
-	*Indices.Uninitialized_Add()=static_cast<unsigned short>(old_vert_count + 2);
+	*Indices.Uninitialized_Add()=static_cast<unsigned int>(old_vert_count + 0);
+	*Indices.Uninitialized_Add()=static_cast<unsigned int>(old_vert_count + 1);
+	*Indices.Uninitialized_Add()=static_cast<unsigned int>(old_vert_count + 2);
 
 }
 
@@ -576,7 +594,7 @@ void Render2DClass::Render(void)
 	DX8Wrapper::Set_View_Identity();
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,identity);
 
-	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned short>(Vertices.Count()));
+	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned int>(Vertices.Count()));
 	{
 		DynamicVBAccessClass::WriteLockClass Lock(&vb);
 		const FVFInfoClass &fi=vb.FVF_Info();
@@ -593,17 +611,17 @@ void Render2DClass::Render(void)
 		}
 	}
 
-	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(Indices.Count()));
+	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(Indices.Count()));
 	{
 		DynamicIBAccessClass::WriteLockClass Lock(&ib);
-		unsigned short *mem=Lock.Get_Index_Array();
+		unsigned int *mem=Lock.Get_Index_Array();
 		for (int i=0; i<Indices.Count(); i++)
 			mem[i]=Indices[i];
 	}
 
 	DX8Wrapper::Set_Vertex_Buffer(vb);
 	DX8Wrapper::Set_Index_Buffer(ib,0);
-	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(Indices.Count()/3),0,static_cast<unsigned short>(Vertices.Count()));
+	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(Indices.Count()/3),0,static_cast<unsigned int>(Vertices.Count()));
 
 	DX8Wrapper::Set_Transform(D3DTS_VIEW,view);
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,proj);

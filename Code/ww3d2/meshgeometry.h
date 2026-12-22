@@ -60,8 +60,8 @@ class ChunkLoadClass;
 class AABTreeClass;
 
 // Define which kind of index vector to use (16- or 32 bit)
-typedef Vector3i16 TriIndex;
-//typedef Vector3i TriIndex;
+typedef Vector3i TriIndex;
+//typedef Vector3i16 TriIndex;	// before 2026-12-16: at most 65535 vertices and indices
 
 /*
 ** The following two defines control two space-saving optimizations.  In Renegade I've found

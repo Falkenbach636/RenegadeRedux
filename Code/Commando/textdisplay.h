@@ -111,6 +111,7 @@ public:
 	static	TextDisplayGameModeClass * Get_Instance() { return Instance; }
 
 	void 		Flush( void );
+	void		Update_Screen_Size( void );		// OpenW3D: after a live resolution change
 
 	/*
 	** Scrolling Lines

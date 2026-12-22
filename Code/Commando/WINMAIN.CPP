@@ -96,6 +96,7 @@
 #include "openw3d.h"
 #include "soutil.h"
 #include "pathutil.h"
+#include "hdtexture.h"
 
 #ifdef _DEBUG
 #include	<crtdbg.h>
@@ -217,6 +218,13 @@ int main(int argc, char *argv[])
 	ConsoleBox.Set_Exclusive(true);
 #endif //FREEDEDICATEDSERVER
 
+	// HD texture pack switches (--hd-textures on|off, --hd-textures-max N, --hd-textures-dir PATH).
+	argc = HDTextures::Consume_Arguments(argc, argv);
+	if (argc < 0) {
+		fprintf(stderr, "Error during parsing arguments: --hd-textures on|off, --hd-textures-max <pixels>, --hd-textures-dir <path>\n");
+		return 1;
+	}
+
 	switch (cUserOptions::Parse_Command_Line(argc, argv)) {
 	case cUserOptions::ParseResult::SUCCESS:
 		break;
@@ -280,11 +288,6 @@ static bool Graphics_Settings_Trouble_Shooting()
 	return true;
 }
 
-typedef IDirect3D9* (WINAPI *Direct3DCreate9Type) (UINT SDKVersion);
-static Direct3DCreate9Type	Direct3DCreate9Ptr = nullptr;
-extern const char *Get_D3D9_Object_Name();
-static SharedObject *D3D9Lib = nullptr;
-
 static bool Video_Card_Driver_Check()
 {
 	RegistryClass render_registry(APPLICATION_SUB_KEY_NAME_RENDER);
@@ -293,7 +296,7 @@ static bool Video_Card_Driver_Check()
 	int disabled=render_registry.Get_Int( "DriverVersionCheckDisabled" );
 	if (disabled>=87) return true;
 
-	IDirect3D9* d3d=nullptr;
+	RhiInterface* d3d=nullptr;
 	D3DCAPS9 tmp_caps;
 	const D3DCAPS9* d3dcaps=nullptr;
 	D3DADAPTER_IDENTIFIER9 adapter_id;
@@ -301,23 +304,8 @@ static bool Video_Card_Driver_Check()
 	// Init D3D
 	Init_D3D_To_WW3_Conversion();
 
-	D3D9Lib = SharedObject::LoadObject(Get_D3D9_Object_Name());
-
-	if (D3D9Lib != nullptr) {
-		Direct3DCreate9Ptr = reinterpret_cast<Direct3DCreate9Type>(D3D9Lib->LoadFunction("Direct3DCreate9"));
-		if (Direct3DCreate9Ptr) {
-			d3d=Direct3DCreate9Ptr(D3D_SDK_VERSION);		// TODO: handle failure cases...
-			if (!d3d) {
-				delete D3D9Lib;
-				D3D9Lib = nullptr;
-				return true;
-			}
-		} else {
-			delete D3D9Lib;
-			D3D9Lib = nullptr;
-			return true;
-		}
-	} else {
+	d3d=Rhi_Create_Interface();
+	if (!d3d) {
 		return true;
 	}
 
@@ -351,7 +339,6 @@ static bool Video_Card_Driver_Check()
 		D3DDEVTYPE_HAL,
 		&tmp_caps))) {
 		d3d->Release();
-		delete D3D9Lib;
 		return true;
 	}
 
@@ -361,8 +348,6 @@ static bool Video_Card_Driver_Check()
 		0/*D3DENUM_WHQL_LEVEL*/,
 		&adapter_id))) {
 		d3d->Release();
-		delete D3D9Lib;
-		D3D9Lib = nullptr;
 		return true;
 	}
 
@@ -372,8 +357,6 @@ static bool Video_Card_Driver_Check()
 	DX8Caps::DriverVersionStatusType status=caps.Get_Driver_Version_Status();
 
 	d3d->Release();
-	delete D3D9Lib;
-	D3D9Lib = nullptr;
 
 	switch (status) {
 	default:
@@ -532,6 +515,12 @@ LRESULT CALLBACK Main_Window_Proc( HWND hwnd, UINT message, WPARAM wParam, LPARA
 {
 	static bool _reset = false;
 
+	// Raw mouse input (--raw-mouse / OPENW3D_RAW_MOUSE): deltas, buttons and wheel come from WM_INPUT.
+	if (message == WM_INPUT) {
+		DirectInput::Process_Raw_Input((void *)lParam);
+		return DefWindowProc(hwnd, message, wParam, lParam);
+	}
+
 	/*
 	**	Pass this message through to the input handler. If the message
 	**	was processed and requires no further action, then return with
@@ -555,10 +544,12 @@ LRESULT CALLBACK Main_Window_Proc( HWND hwnd, UINT message, WPARAM wParam, LPARA
 		case WM_ACTIVATEAPP:
 			if (wParam && !GameInFocus) {
 				WWDEBUG_SAY(("***** FOCUS GAINED *****\n"));
+				WWUI_Menu_Trace("focus gained");
 				GameInFocus = true;
 				On_Focus_Restore();
 			} else if (!wParam && GameInFocus) {
 				WWDEBUG_SAY(("***** FOCUS LOST *****\n"));
+				WWUI_Menu_Trace("focus lost");
 				GameInFocus = false;
 				On_Focus_Loss();
 			}
@@ -780,6 +771,7 @@ static BOOL Create_Main_Window(void)
 void On_Focus_Loss(void)
 {
 	DirectInput::Unacquire();
+	DX8Wrapper::On_Activate_App(false);	// OpenW3D: Vulkan fullscreen gives the desktop mode back
 }
 
 
@@ -804,6 +796,7 @@ void On_Focus_Restore(void)
 #endif
 		DirectInput::Acquire();
 	}
+	DX8Wrapper::On_Activate_App(true);	// OpenW3D
 
 	GameModeManager::Hide_Render_Frames(1);	// Hide the first rendered frame
 }

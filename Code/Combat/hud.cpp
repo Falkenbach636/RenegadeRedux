@@ -1863,6 +1863,7 @@ int	CurrentObjectiveIndex = 0;
 void * CurrentObjective = nullptr;
 static int CachedObjectiveIndex=-1;
 int CachedRange=0;
+static bool ObjectiveForceRebuild = false;	// OpenW3D: rebuild the pogs after a resolution change
 
 #define	OBJECTIVE_ARROW_TEXTURE		"HUD_obje_arrow.TGA"
 
@@ -1948,8 +1949,9 @@ static	void	Objective_Update( void )
 	}
 
 	// re-Create the Pogs, if needed
-	if ( rebuild || ObjectiveManager::Are_HUD_Objectives_Changed() )
+	if ( rebuild || ObjectiveForceRebuild || ObjectiveManager::Are_HUD_Objectives_Changed() )
 	{
+		ObjectiveForceRebuild = false;	// OpenW3D
 //		Debug_Say(( "Rebuild Hud Pogs\n" ));
 
 		Objective_Release_Pogs();
@@ -2700,8 +2702,17 @@ static bool	Is_HUD_Displayed( void );
 /*
 **
 */
+namespace {
+	// The HUD lays itself out in pixels; with a UI scale it works in a smaller virtual screen.
+	struct HudScaleScope {
+		HudScaleScope( void )	{ Render2DClass::Begin_UI_Scale(); }
+		~HudScaleScope( void )	{ Render2DClass::End_UI_Scale(); }
+	};
+}
+
 void 	HUDClass::Init(bool render_available)
 {
+	HudScaleScope scale_scope;
 	for( int i = 0; i < NUM_RENDER_IMAGES; i++ ) {
 		RenderImages[i] = nullptr;
 	}
@@ -2789,9 +2800,71 @@ void 	HUDClass::Reset( void )
 	Weapon_Reset();
 }
 
+/*
+** OpenW3D: after a live resolution change, lay the HUD out again for the new screen size.
+** Parts without gameplay state are simply re-initialized; the powerup list, damage
+** indicators and objective selection are kept and only re-positioned / re-fonted.
+*/
+void 	HUDClass::Update_Screen_Size( void )
+{
+	HudScaleScope scale_scope;
+
+#ifndef ATI_DEMO_HACK
+	if ( RenderImages[ACTION_STATUSBAR_RENDERER] != nullptr ) {
+		RenderImages[ACTION_STATUSBAR_RENDERER]->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+#endif
+
+	if ( !_HUDInited ) {
+		return;
+	}
+
+	// Sniper scope (static geometry built at init)
+	SniperHUDClass::Shutdown();
+	SniperHUDClass::Init();
+
+	// Powerups: keep the icon lists, only refresh their renderers
+	PowerupBoxRenderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	PowerupTextRenderer->Set_Font( StyleMgrClass::Peek_Font( StyleMgrClass::FONT_INGAME_TXT ) );
+	int i;
+	for ( i = 0; i < LeftPowerupIconList.Count(); i++ ) {
+		LeftPowerupIconList[i]->Renderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+	for ( i = 0; i < RightPowerupIconList.Count(); i++ ) {
+		RightPowerupIconList[i]->Renderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+
+	// Weapon box (static quad and WeaponBase), weapon chart, info box (InfoBase) and target
+	// display hold no gameplay state: re-run their init paths
+	Weapon_Shutdown();
+	Weapon_Init();
+	Weapon_Chart_Shutdown();
+	Weapon_Chart_Init();
+	ForceChartRebuild = true;
+	Info_Shutdown();
+	Info_Init();
+	Target_Shutdown();
+	Target_Init();
+
+	// Damage indicators: keep the intensities, rebuild the polys
+	DamageRenderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	DamageIndicatorIntensityChanging = true;
+
+	// Objectives: keep the selected objective, rebuild the pogs and text
+	ObjectiveArrowRenderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	ObjectiveTextRenderer->Set_Font( StyleMgrClass::Peek_Font( StyleMgrClass::FONT_INGAME_TXT ) );
+	CachedObjectiveIndex = -1;
+	ObjectiveForceRebuild = true;
+
+	// Help text: rebuilt (with the new font) on the next render
+	HUDHelpTextRenderer->Set_Font( StyleMgrClass::Peek_Font( StyleMgrClass::FONT_INGAME_BIG_TXT ) );
+	HUDInfo::Set_Is_HUD_Help_Text_Dirty( true );
+}
+
 void 	HUDClass::Render()
 {
 	WWPROFILE( "HUD Render" );
+	HudScaleScope scale_scope;
 
 #ifdef ATI_DEMO_HACK
 	RenderImages[DEMO_HUD_IMAGE]->Render();
@@ -2839,6 +2912,7 @@ static bool	Is_HUD_Displayed( void )
 void 	HUDClass::Think()
 {
 	WWPROFILENAMED( "HUD Think", top );
+	HudScaleScope scale_scope;
 
 #ifndef ATI_DEMO_HACK
 	if ( COMBAT_CAMERA && COMBAT_CAMERA->Draw_Sniper() ) {

@@ -1,0 +1,203 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Short-lived dynamic lights (muzzle flashes, explosions; SetDynamicLights) on everything on screen.
+// The lights follow the level's lights in rt_lights[]: indices [header.x, header.x + rt_previous_eye.w).
+// They are not in the light grid; few (at most 48), each with a shadow ray.
+//   - surface: the primary ray's hit (texture x material diffuse for dynamically lit objects, the
+//     texture alone for prelit ones: their vertex colour is baked light, not albedo), its vertex normal;
+//   - no matching hit (first-person weapon, which has its own camera and is not in the scene): albedo
+//     from the pixel's colour, normal from the depth buffer;
+//   - result = colour + albedo x sum(light colour x linear fall-off x N.L x visible) x strength.
+// Writes the full colour to 'result' (copied over the world image).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D relief;		// rock (rock.glsl): rgb normal, a >= 2
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// unused
+	vec4 params;		// x = strength
+} pc;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+bool blocked(vec3 origin, vec3 direction, float range)
+{
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, RT_CASTS, origin, 0.02, direction, range);
+	RT_PROCEED(q)
+	return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+float random(ivec2 p, uint i)
+{
+	uint h = uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ (uint(pc.eye.w) * 97u + i) * 83492791u;
+	h ^= h >> 16; h *= 0x7feb352du;
+	h ^= h >> 15; h *= 0x846ca68bu;
+	h ^= h >> 16;
+	return float(h & 0xFFFFFFu) / 16777216.0;
+}
+
+// How much of a glowing surface is seen from 'origin': four jittered points on it, one per quarter. A screen set back
+// in its frame would draw a hard shadow edge around it by the light of its centre alone. The half axes are packed by
+// vk_raytrace.cpp (Rt_Add_Emissive).
+float surface_visible(vec3 origin, RtLight l, ivec2 p, uint seed)
+{
+	vec3 a = (floor(l.spot.xyz / 4096.0) - 2048.0) * (15.0 / 2047.0);
+	vec3 b = (mod(l.spot.xyz, 4096.0) - 2048.0) * (15.0 / 2047.0);
+	float seen = 0.0;
+	for (uint i = 0u; i < 4u; ++i) {
+		float u = float(i & 1u) + random(p, seed + i * 2u) - 1.0;
+		float v = float(i >> 1u) + random(p, seed + i * 2u + 1u) - 1.0;
+		vec3 to = l.position.xyz + (a * u + b * v) * 0.95 - origin;
+		float range = length(to) - 0.35;
+		if (range <= 0.05 || !blocked(origin, normalize(to), range)) {
+			seen += 0.25;
+		}
+	}
+	return seen;
+}
+
+float luma(vec3 c)
+{
+	return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	int first = int(rt_lights_header.x);
+	int count = int(rt_previous_eye.w);
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (count <= 0 || depth >= 1.0) {
+		imageStore(result, p, color);
+		return;
+	}
+	vec3 world = world_at(vec2(p), depth);
+	bool grass = rt_grass_to_ground(p, world);
+	float distance = length(world - pc.eye.xyz);
+	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+
+	// Normal from the depth buffer (fallback), from the nearer neighbour on each axis.
+	ivec2 size = ivec2(pc.render.xy);
+	ivec2 px = ivec2(min(p.x + 1, size.x - 1), p.y), nx = ivec2(max(p.x - 1, 0), p.y);
+	ivec2 py = ivec2(p.x, min(p.y + 1, size.y - 1)), ny = ivec2(p.x, max(p.y - 1, 0));
+	vec3 wpx = world_at(vec2(px), texelFetch(scene_depth, px, 0).r), wnx = world_at(vec2(nx), texelFetch(scene_depth, nx, 0).r);
+	vec3 wpy = world_at(vec2(py), texelFetch(scene_depth, py, 0).r), wny = world_at(vec2(ny), texelFetch(scene_depth, ny, 0).r);
+	vec3 dx = length(wpx - world) < length(wnx - world) ? wpx - world : world - wnx;
+	vec3 dy = length(wpy - world) < length(wny - world) ? wpy - world : world - wny;
+	vec3 normal = normalize(cross(dx, dy));
+	if (any(isnan(normal)) || dot(normal, normal) < 0.5) {
+		normal = -view_dir;
+	}
+	if (grass) {
+		normal = vec3(0.0, 0.0, 1.0);
+	}
+	if (dot(normal, view_dir) > 0.0) {
+		normal = -normal;
+	}
+	vec3 albedo = clamp(color.rgb * 1.5, 0.0, 1.0);
+	vec3 surface = world;
+	vec3 geometric = normal;
+
+	rayQueryEXT query;
+	RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
+	RT_PROCEED(query)
+	if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+		float t = grass ? distance : rayQueryGetIntersectionTEXT(query, true);
+		int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+		if (abs(t - distance) <= distance * 0.02 + 0.05 && material_index >= 0) {
+			RtMaterial m = rt_materials[material_index];
+			uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+			vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
+			float lod = log2(max(distance * 100.0 / pc.render.y, 1.0));
+			vec4 texel = (m.flags & RT_MATERIAL_UV) != 0u ?
+				textureLod(rt_textures[nonuniformEXT(m.texture)], rt_uv(m, tri, w), lod) :
+				textureLod(rt_textures[nonuniformEXT(m.texture)], vec2(0.5), 16.0);
+			albedo = texel.rgb;
+			bool prelit = (m.flags & RT_MATERIAL_COLOR) != 0u && (m.flags & RT_MATERIAL_DYNAMIC) == 0u;
+			if (!prelit && (m.flags & RT_MATERIAL_GI) != 0u) {
+				albedo *= clamp(vec3(m.diffuse_r, m.diffuse_g, m.diffuse_b), 0.0, 1.0);
+			}
+			mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+			mat3 normal_matrix = transpose(inverse(mat3(to_world)));
+			geometric = normalize(normal_matrix * rt_object_normal(m, tri));
+			if (dot(geometric, view_dir) > 0.0) {
+				geometric = -geometric;
+			}
+			normal = geometric;
+			if ((m.flags & RT_MATERIAL_NORMAL) != 0u) {
+				vec3 n = rt_vertex_normal(m, tri, w);
+				if (dot(n, n) > 1e-8) {
+					n = normalize(normal_matrix * n);
+					normal = dot(n, geometric) < 0.0 ? -n : n;
+				}
+			}
+			surface = pc.eye.xyz + view_dir * t;
+		}
+	}
+
+	bool leaf = rt_leaf(p) > 0.0;
+	vec4 rock = textureSize(relief, 0).x > 1 && !grass && !leaf ? texelFetch(relief, p, 0) : vec4(0.0);
+	if (rock.w > 1.5) {
+		normal = rock.xyz;
+	}
+	vec3 origin = surface + geometric * (0.02 + distance * 0.001);
+	vec3 light = vec3(0.0);
+	for (int k = 0; k < count; ++k) {
+		RtLight l = rt_lights[first + k];
+		vec3 to_light = l.position.xyz - surface;
+		float d = length(to_light);
+		if (d >= l.color.w || d < 1e-3) {
+			continue;
+		}
+		vec3 dir = to_light / d;
+		float n_dot_l = leaf ? 0.35 + 0.65 * abs(dot(geometric, dir)) : dot(normal, dir);		// leaves shine through
+		if (n_dot_l <= 0.0) {
+			continue;
+		}
+		float atten = clamp((l.color.w - d) / max(l.color.w - l.position.w, 1e-3), 0.0, 1.0);
+		if (l.spot.w > -1.5) {		// headlights
+			float cone = clamp((dot(l.spot.xyz, -dir) - l.spot.w) / max(1.0 - l.spot.w, 1e-3), 0.0, 1.0);
+			atten *= smoothstep(0.0, 0.75, cone);
+		}
+		vec3 c = l.color.rgb * atten * n_dot_l;
+		if (luma(c) < 0.004) {
+			continue;
+		}
+		// Short of the light itself: the flash sits inside the gun or the explosion's own mesh.
+		if (l.spot.w < -2.5) {		// a glowing surface
+			light += c * surface_visible(origin, l, p, uint(k) * 8u);
+			continue;
+		}
+		float range = d - 0.35;
+		if (range > 0.05 && blocked(origin, normalize(l.position.xyz - origin), range)) {
+			continue;
+		}
+		light += c;
+	}
+	color.rgb += albedo * light * pc.params.x;
+	imageStore(result, p, color);
+}

@@ -54,6 +54,9 @@
 #include "smartgameobj.h"
 #include "building.h"
 #include "scexplosionevent.h"
+#include "transientlights.h"
+#include "blasteffects.h"
+#include "debrismgr.h"
 
 /*
 ** ExplosionDefinitionClass
@@ -229,6 +232,9 @@ void	ExplosionManager::Create_Explosion_At( int explosion_def_id, const Matrix3D
 
 	WWASSERT( explosion_def );
 
+	// Light of the blast (dynamic lights, ray traced renderers), in the colour of its model's effects.
+	bool lit = false;
+
 	// Make the Phys Object
 	if ( explosion_def->PhysDefID != 0 ) {
 	//if ( explosion_def->PhysDefID != 0 ) {
@@ -259,6 +265,9 @@ void	ExplosionManager::Create_Explosion_At( int explosion_def_id, const Matrix3D
 						}
 					}
 
+					TransientLights::Add_Explosion( pos, explosion_def->Get_Name(), explosion_def->DamageRadius, model );
+					lit = true;
+
 					WWASSERT(COMBAT_SCENE != nullptr);
 					COMBAT_SCENE->Add_Dynamic_Object( explosion );
 				}
@@ -267,6 +276,12 @@ void	ExplosionManager::Create_Explosion_At( int explosion_def_id, const Matrix3D
 			}
 		}
 	}
+
+	if ( !lit ) {
+		TransientLights::Add_Explosion( pos, explosion_def->Get_Name(), explosion_def->DamageRadius );
+	}
+
+	BlastEffects::Add_Explosion( pos, explosion_def->Get_Name(), explosion_def->DamageRadius );
 
 	// Make the decal
 	if ( !explosion_def->DecalFilename.Is_Empty() ) {
@@ -376,6 +391,9 @@ if (!WWMath::Is_Valid_Float(dist)) {
 
 	}
 
+	// Cosmetic, local-only debris when this is a vehicle's death (off by default). Last, so the
+	// explosion (its effects, decal, damage, sound and shake) is made exactly as without debris.
+	DebrisManager::On_Explosion( explosion_def_id, pos, explosion_def->DamageRadius );
 }
 
 

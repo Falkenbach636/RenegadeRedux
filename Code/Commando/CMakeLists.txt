@@ -66,8 +66,6 @@ set(COMMANDO_SRC
     AutoStart.h
     buildnum.cpp
     buildnum.h
-    cdverify.cpp
-    cdverify.h
     cominit.cpp
     cominit.h
     ConsoleMode.cpp
@@ -78,6 +76,10 @@ set(COMMANDO_SRC
     init.h
     mainloop.cpp
     mainloop.h
+    rendercapture.cpp
+    rendercapture.h
+    resolutionchange.cpp
+    resolutionchange.h
     shutdown.cpp
     shutdown.h
     singletoninstancekeeper.cpp

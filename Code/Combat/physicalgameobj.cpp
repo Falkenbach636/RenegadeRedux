@@ -69,6 +69,11 @@
 #include "transitioneffect.h"
 #include "phys3.h"
 #include "surfaceeffects.h"
+#include "vehicle.h"
+#include "hanim.h"
+#include "physcoltest.h"
+#include "gametype.h"
+#include <cstring>
 
 
 // Hibernate after 30 seconds
@@ -274,7 +279,13 @@ PhysicalGameObj::PhysicalGameObj( void ) :
 	ActiveConversation( nullptr ),
 	PendingHostObjID( 0 ),
 	HUDPokableIndicatorEnabled( false ),
-	IsInnateConversationsEnabled( true )
+	IsInnateConversationsEnabled( true ),
+	CabinModel( nullptr ),
+	CabinSeatBone( 0 ),
+	CabinDriver( nullptr ),
+	CabinLastPos( 0, 0, 0 ),
+	CabinIdle( 0 ),
+	CabinDriven( false )
 {
    Reset_Server_Skips(255);
 	return ;
@@ -282,6 +293,8 @@ PhysicalGameObj::PhysicalGameObj( void ) :
 
 PhysicalGameObj::~PhysicalGameObj( void )
 {
+	Remove_Cabin_Driver();
+
 	if ( AnimControl != nullptr ) {
 		delete AnimControl;
 		AnimControl = nullptr;
@@ -713,8 +726,89 @@ void PhysicalGameObj::Teleport_To_Host_Bone( void )
 	}
 }
 
+void PhysicalGameObj::Remove_Cabin_Driver( void )
+{
+	if ( CabinDriver != nullptr ) {
+		CabinDriver->Remove();	// from the vehicle's model, if it is still on one
+		REF_PTR_RELEASE( CabinDriver );
+	}
+}
+
+/*
+** OpenW3D: puts a soldier of the vehicle's side at the wheel while it drives with nobody in it.
+*/
+void PhysicalGameObj::Update_Cabin_Driver( void )
+{
+	RenderObjClass * model = Peek_Model();
+	if ( model != CabinModel ) {
+		Remove_Cabin_Driver();
+		CabinModel = model;
+		CabinSeatBone = 0;
+		CabinDriven = false;
+		RenderObjClass * seat = model != nullptr ? model->Get_Sub_Object_By_Name( "V_DRIVERSEAT" ) : nullptr;
+		if ( seat != nullptr ) {
+			CabinSeatBone = model->Get_Bone_Index( "SEAT0" );
+			CabinLastPos = model->Get_Bone_Transform( CabinSeatBone ).Get_Translation();
+			seat->Release_Ref();
+		}
+	}
+	const float dt = TimeManager::Get_Frame_Seconds();
+	if ( CabinSeatBone <= 0 || dt <= 0.0f ) {
+		return;
+	}
+
+	// Driving: the cabin moves along its own length, on the ground (not slung under a helicopter). Measured at
+	// the seat, because cutscenes move vehicles by animation or by bones of other objects.
+	const Matrix3D & seat_tm = model->Get_Bone_Transform( CabinSeatBone );
+	const Vector3 pos = seat_tm.Get_Translation();
+	const float speed = WWMath::Fabs( Vector3::Dot_Product( pos - CabinLastPos, seat_tm.Get_X_Vector() ) ) / dt;
+	CabinLastPos = pos;
+	VehicleGameObj * vehicle = As_VehicleGameObj();
+	const bool attached = Is_Attached_To_An_Object();
+	bool moving = speed > 1.0f && speed < 60.0f && ( vehicle == nullptr || attached || vehicle->Is_Engine_Enabled() );
+	if ( moving && !CabinDriven ) {
+		CastResultStruct result;
+		LineSegClass ray( pos, pos - Vector3( 0.0f, 0.0f, 3.0f ) );
+		PhysRayCollisionTestClass test( ray, &result, TERRAIN_ONLY_COLLISION_GROUP, COLLISION_TYPE_PROJECTILE );
+		COMBAT_SCENE->Cast_Ray( test );
+		moving = result.Fraction < 1.0f;
+	}
+	if ( moving ) {
+		CabinDriven = true;
+		CabinIdle = 0.0f;
+	} else {
+		CabinIdle += dt;
+	}
+	if ( vehicle != nullptr && CabinDriven && CabinIdle > 4.0f && !attached && !vehicle->Is_Engine_Enabled() ) {
+		CabinDriven = false;		// parked: the player may want to get in
+	}
+
+	// An enemy vehicle in a mission is always manned.
+	const bool manned = vehicle != nullptr && IS_MISSION && COMBAT_STAR != nullptr && Is_Enemy( COMBAT_STAR );
+	const bool wanted = ( CabinDriven || manned ) && ( vehicle == nullptr || vehicle->Get_Driver() == nullptr );
+	if ( !wanted ) {
+		Remove_Cabin_Driver();
+	} else if ( CabinDriver == nullptr ) {
+		const char * name = model->Get_Name();
+		const bool nod = Get_Player_Type() == PLAYERTYPE_NOD ||
+			( Get_Player_Type() != PLAYERTYPE_GDI && ( strstr( name, "nod" ) != nullptr || strstr( name, "NOD" ) != nullptr || strstr( name, "Nod" ) != nullptr ) );
+		CabinDriver = WW3DAssetManager::Get_Instance()->Create_Render_Obj( nod ? "C_AG_NOD_MG" : "C_AG_GDI_MG" );
+		if ( CabinDriver != nullptr ) {
+			HAnimClass * pose = WW3DAssetManager::Get_Instance()->Get_HAnim( "S_A_HUMAN.H_A_V10A" );
+			if ( pose != nullptr ) {
+				CabinDriver->Set_Animation( pose, 0.0f );
+				pose->Release_Ref();
+			}
+			CabinDriver->Set_Collision_Type( 0 );
+			model->Add_Sub_Object_To_Bone( CabinDriver, CabinSeatBone );
+		}
+	}
+}
+
 void PhysicalGameObj::Post_Think( void )
 {
+	Update_Cabin_Driver();
+
 	if ( AnimControl != nullptr ) {
 		if ( AnimControl->Peek_Model() != Peek_Model() ) {
 			Debug_Say(( "Anim control doesn't match Model\n" ));

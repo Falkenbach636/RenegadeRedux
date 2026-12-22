@@ -53,12 +53,11 @@
 	#include "vector3.h"
 #endif
 
-#include "cdverify.h"
 #include "wwstring.h"
 
 
 // Game Mode to do movies
-class	MovieGameModeClass : public GameMajorModeClass, public Observer<CDVerifyEvent>
+class	MovieGameModeClass : public GameMajorModeClass
 {
 public:
 	virtual	const char *Name() override	{ return "Movie"; }	// the name of this mode
@@ -72,15 +71,13 @@ public:
 	void	Startup_Movies( void );
 	void	Movie_Done( void );
 
-	//
-	//	Notification
-	//
-	void		HandleNotification (CDVerifyEvent &event) override;
+	// OpenW3D: finds a movie in the game's data (the campaign names movies "Data\Movies\x.bik",
+	// the menus "MOVIES/x.BIK"). Returns false if it is not installed; no CD is ever asked for.
+	static bool	Find_Movie_File( const char * filename, StringClass &found );
 
 protected:
 	void	Play_Movie( const char * filename );
 
-	CDVerifyClass		CDVerifier;
 	StringClass			PendingMovieFilename;
 	bool					IsPending;
 	bool					IsPlaying;

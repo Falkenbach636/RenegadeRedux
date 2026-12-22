@@ -98,6 +98,7 @@ class	cGameData :
 
 		static void		Onetime_Init(void);
 		static void		Onetime_Shutdown(void);
+		static void		Update_Screen_Size(void);	// OpenW3D: after a live resolution change
 
 		virtual void	On_Game_Begin(void);
 		virtual void	On_Game_End(void);

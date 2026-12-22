@@ -284,6 +284,10 @@ void PhysDecalSysClass::allocate_resources(void)
 	DecalMaterial->Set_Emissive(1,1,1);
 	DecalMaterial->Set_Opacity(1.0f);
 	DecalMaterial->Set_Shininess(0.0f);
+	if (DecalMeshClass::Are_Decals_Lit()) {
+		// Lit decals: the vertex colours carry the surface's lighting (white otherwise).
+		DecalMaterial->Set_Emissive_Color_Source(VertexMaterialClass::COLOR1);
+	}
 
 	DecalShader = ShaderClass::_PresetAlphaShader;
 }

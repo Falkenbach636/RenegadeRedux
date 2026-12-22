@@ -31,7 +31,6 @@
 #include "dx8caps.h"
 #include "missingtexture.h"
 #include "TARGA.H"
-#include <d3dx9tex.h>
 #include <cstdio>
 #include "wwmemlog.h"
 #include "texture.h"
@@ -39,6 +38,14 @@
 #include "texturethumbnail.h"
 #include "ddsfile.h"
 #include "bitmaphandler.h"
+#include "hdtexture.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
 
 bool TextureLoader::TextureLoadSuspended;
 
@@ -201,18 +208,89 @@ static SynchronizedTextureLoadTaskListClass	_BackgroundQueue;
 static TextureLoadTaskListClass					_FreeList;
 
 
-// The background texture loading thread.
-static class LoaderThreadClass : public ThreadClass
+// The background texture loading threads.
+//
+// Each thread pops a task from the background queue, runs task->Load() (file read, DDS/TGA decode and
+// mip generation into the texture's CPU-side locked level memory; no device calls) and pushes the task
+// to the foreground queue, where the main thread finishes it (Unlock + Apply). With more than one
+// thread the background lock is held only around the queue pop/push; tasks being loaded are counted in
+// _TasksInFlight and flagged with Set_In_Background_Load, both changed only under the background lock.
+// One thread (the default) is the original: it holds the lock for the whole load. OPENW3D_TEXTURE_THREADS=n (or 0 = auto) uses more.
+class LoaderThreadClass : public ThreadClass
 {
 public:
 	LoaderThreadClass(const char *thread_name = "Texture loader thread") : ThreadClass(thread_name) {}
 
 	void Thread_Function() override;
-} _TextureLoadThread;
+};
+
+static const int					MAX_LOADER_THREADS = 8;
+static LoaderThreadClass		_TextureLoadThreads[MAX_LOADER_THREADS] = {
+	LoaderThreadClass("Texture loader thread 0"), LoaderThreadClass("Texture loader thread 1"),
+	LoaderThreadClass("Texture loader thread 2"), LoaderThreadClass("Texture loader thread 3"),
+	LoaderThreadClass("Texture loader thread 4"), LoaderThreadClass("Texture loader thread 5"),
+	LoaderThreadClass("Texture loader thread 6"), LoaderThreadClass("Texture loader thread 7"),
+};
+static int							_TextureLoadThreadCount = 0;
+
+// Tasks popped from the background queue and not yet pushed to the foreground queue.
+static std::atomic<int>			_TasksInFlight{0};
+
+// Wakes idle loader threads when a task is added to the background queue.
+static std::mutex					_WakeMutex;
+static std::condition_variable	_WakeCondition;
+
+// Per-level statistics (Suspend_Texture_Load starts a level, the log line is written once the
+// queues drain after Continue_Texture_Load).
+static std::atomic<long long>	_LoadMicroseconds{0};	// summed over all loader threads
+static std::atomic<int>			_LoadCount{0};
+static bool							_LevelStatsActive = false;
+static std::chrono::steady_clock::time_point	_LevelStart;
+static std::chrono::steady_clock::time_point	_LevelContinue;
+
+static int Get_Texture_Thread_Count()
+{
+	if (const char *env = getenv("OPENW3D_TEXTURE_THREADS")) {
+		const int n = atoi(env);
+		if (n >= 1) {
+			return n < MAX_LOADER_THREADS ? n : MAX_LOADER_THREADS;
+		}
+	}
+	// Default: the original single thread. Several threads are opt-in for now: with 4, explosion
+	// test captures stopped being reproducible run to run (cause not found), and the speed-up could
+	// not be measured yet. OPENW3D_TEXTURE_THREADS=0 picks hardware threads - 1, clamped to 2..4.
+	if (const char *env = getenv("OPENW3D_TEXTURE_THREADS")) {
+		if (atoi(env) == 0 && env[0] == '0') {
+			const unsigned hc = std::thread::hardware_concurrency();
+			int n = hc > 1 ? int(hc) - 1 : 1;
+			if (n < 2) n = 2;
+			if (n > 4) n = 4;
+			return n;
+		}
+	}
+	return 1;
+}
+
+static void Wake_Loader_Threads()
+{
+	{
+		std::lock_guard<std::mutex> lock(_WakeMutex);
+	}
+	_WakeCondition.notify_one();
+}
+
+static void Texture_Load_Log(const char *text)
+{
+	WWDEBUG_SAY(("%s\n", text));
+	if (FILE *f = fopen("_textureload.log", "a")) {
+		fprintf(f, "%s\n", text);
+		fclose(f);
+	}
+}
 
 
 // TODO: Legacy - remove this call!
-IDirect3DTexture9* Load_Compressed_Texture(
+RhiTexture* Load_Compressed_Texture(
 	const StringClass& filename,
 	unsigned reduction_factor,
 	TextureClass::MipCountType /* mip_level_count */,
@@ -232,14 +310,14 @@ IDirect3DTexture9* Load_Compressed_Texture(
 	// Note that the nearest valid format could be anything, even uncompressed.
 	if (dest_format==WW3D_FORMAT_UNKNOWN) dest_format=Get_Valid_Texture_Format(dds_file.Get_Format(),true);
 
-	IDirect3DTexture9* d3d_texture = DX8Wrapper::_Create_DX8_Texture(
+	RhiTexture* d3d_texture = DX8Wrapper::_Create_DX8_Texture(
 		width,
 		height,
 		dest_format,
 		(TextureClass::MipCountType)mips);
 
 	for (unsigned level=0;level<mips;++level) {
-		IDirect3DSurface9* d3d_surface=nullptr;
+		RhiSurface* d3d_surface=nullptr;
 		WWASSERT(d3d_texture);
 		DX8_ErrorCode(d3d_texture->GetSurfaceLevel(level/*-reduction_factor*/,&d3d_surface));
 		dds_file.Copy_Level_To_Surface(level,d3d_surface);
@@ -289,19 +367,34 @@ static bool Is_Format_Compressed(WW3DFormat texture_format,bool allow_compressio
 
 void TextureLoader::Init()
 {
-	WWASSERT(!_TextureLoadThread.Is_Running());
+	WWASSERT(_TextureLoadThreadCount == 0);
 
 	ThumbnailManagerClass::Init();
 
-	_TextureLoadThread.Set_Priority(-4);
-	_TextureLoadThread.Execute();
+	_TextureLoadThreadCount = Get_Texture_Thread_Count();
+	for (int i = 0; i < _TextureLoadThreadCount; ++i) {
+		WWASSERT(!_TextureLoadThreads[i].Is_Running());
+		_TextureLoadThreads[i].Set_Priority(-4);
+		_TextureLoadThreads[i].Execute();
+	}
+
+	char line[128];
+	snprintf(line, sizeof(line), "Texture loader: %d thread%s%s", _TextureLoadThreadCount,
+		_TextureLoadThreadCount == 1 ? "" : "s", getenv("OPENW3D_TEXTURE_THREADS") ? " (OPENW3D_TEXTURE_THREADS)" : "");
+	Texture_Load_Log(line);
 }
 
 
 void TextureLoader::Deinit()
 {
-	FastCriticalSectionClass::LockClass lock(_BackgroundCriticalSection);
-	_TextureLoadThread.Stop();
+	// Stop the loader threads without holding the background lock: a thread that is in the middle of
+	// a load needs that lock to hand its task back before it can see the stop request. (The original
+	// single thread held the lock for the whole load, so holding it here meant "not loading".)
+	for (int i = 0; i < _TextureLoadThreadCount; ++i) {
+		_TextureLoadThreads[i].Stop();
+	}
+	_TextureLoadThreadCount = 0;
+	WWASSERT(_TasksInFlight.load() == 0);
 
 	ThumbnailManagerClass::Deinit();
 	TextureLoadTaskClass::Delete_Free_Pool();
@@ -356,7 +449,7 @@ void TextureLoader::Validate_Texture_Size(unsigned& width, unsigned& height)
 	height=poweroftwoheight;
 }
 
-IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename)//,WW3DFormat texture_format)
+RhiTexture* TextureLoader::Load_Thumbnail(const StringClass& filename)//,WW3DFormat texture_format)
 {
 	WWASSERT(Is_DX8_Thread());
 
@@ -368,9 +461,10 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename)//,
 		thumb_man=thumb_man->Succ();
 	}
 
-	// If no thumb is found return a missing texture
+	// Without a thumbnail (loose files such as the HD textures) a plain grey stands in until the texture is
+	// loaded; if that fails, the load task puts the missing texture image there.
 	if (!thumb) {
-		return MissingTexture::_Get_Missing_Texture();
+		return MissingTexture::_Get_Loading_Texture();
 	}
 
 	WWASSERT(thumb->Get_Format()==WW3D_FORMAT_A4R4G4B4);
@@ -385,7 +479,7 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename)//,
 		WWASSERT(dest_format==texture_format);
 	}
 
-	IDirect3DTexture9* sysmem_texture = DX8Wrapper::_Create_DX8_Texture(
+	RhiTexture* sysmem_texture = DX8Wrapper::_Create_DX8_Texture(
 		thumb->Get_Width(),
 		thumb->Get_Height(),
 		dest_format,
@@ -442,7 +536,7 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename)//,
 #ifdef USE_MANAGED_TEXTURES
 	return sysmem_texture;
 #else
-	IDirect3DTexture9* d3d_texture = DX8Wrapper::_Create_DX8_Texture(
+	RhiTexture* d3d_texture = DX8Wrapper::_Create_DX8_Texture(
 		thumb->Get_Width(),
 		thumb->Get_Height(),
 		dest_format,
@@ -464,7 +558,7 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename)//,
 // format and performs color space conversion.
 //
 // ----------------------------------------------------------------------------
-IDirect3DSurface9* TextureLoader::Load_Surface_Immediate(
+RhiSurface* TextureLoader::Load_Surface_Immediate(
 	const StringClass& filename,
 	WW3DFormat texture_format,
 	bool allow_compression)
@@ -474,9 +568,9 @@ IDirect3DSurface9* TextureLoader::Load_Surface_Immediate(
 	bool compressed=Is_Format_Compressed(texture_format,allow_compression);
 
 	if (compressed) {
-		IDirect3DTexture9* comp_tex=Load_Compressed_Texture(filename,0,TextureClass::MIP_LEVELS_1,WW3D_FORMAT_UNKNOWN);
+		RhiTexture* comp_tex=Load_Compressed_Texture(filename,0,TextureClass::MIP_LEVELS_1,WW3D_FORMAT_UNKNOWN);
 		if (comp_tex) {
-			IDirect3DSurface9* d3d_surface=nullptr;
+			RhiSurface* d3d_surface=nullptr;
 			DX8_ErrorCode(comp_tex->GetSurfaceLevel(0,&d3d_surface));
 			comp_tex->Release();
 			return d3d_surface;
@@ -541,7 +635,7 @@ IDirect3DSurface9* TextureLoader::Load_Surface_Immediate(
 
 	unsigned src_pitch=src_width*src_bpp;
 
-	IDirect3DSurface9* d3d_surface = DX8Wrapper::_Create_DX8_Surface(width,height,D3DPOOL_SYSTEMMEM,dest_format);
+	RhiSurface* d3d_surface = DX8Wrapper::_Create_DX8_Surface(width,height,D3DPOOL_SYSTEMMEM,dest_format);
 	WWASSERT(d3d_surface);
 	D3DLOCKED_RECT locked_rect;
 	DX8_ErrorCode(
@@ -675,12 +769,21 @@ void TextureLoader::Request_Foreground_Loading(TextureClass *tc)
 			// we need to remove the task from any queue, since we're going
 			// to finish it up right now.
 
-			// halt background thread. After we're holding this lock,
-			// we know the background thread cannot begin loading
-			// mipmap levels for this texture.
-			FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
-			_ForegroundQueue.Remove(task);
-			_BackgroundQueue.Remove(task);
+			// halt background threads. After we're holding this lock,
+			// we know no background thread can begin loading
+			// mipmap levels for this texture. If one is loading it right
+			// now, wait (without the lock) until it has handed it back.
+			for (;;) {
+				{
+					FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
+					if (!task->Is_In_Background_Load()) {
+						_ForegroundQueue.Remove(task);
+						_BackgroundQueue.Remove(task);
+						break;
+					}
+				}
+				ThreadClass::Switch_Thread();
+			}
 		} else {
 			// Since the task manages all the state associated with loading
 			// a texture, we temporarily create one.
@@ -696,8 +799,10 @@ void TextureLoader::Request_Foreground_Loading(TextureClass *tc)
 		// task to the foreground queue.
 
 		// Grab the background lock. After we're holding this lock, we
-		// know the background thread cannot begin loading mipmap levels
-		// for this texture.
+		// know no background thread can begin loading mipmap levels
+		// for this texture. (A task already being loaded is pushed to the
+		// foreground queue by its loader thread; the priority set below
+		// makes Update() finish it.)
 		FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
 
 		// if we have a thumbnail task, we should cancel it. Since we are not
@@ -758,8 +863,11 @@ void TextureLoader::Flush_Pending_Load_Tasks(void)
 			// violate the lock order when we call Update() (which grabs
 			// the foreground lock) or never give the background thread
 			// a chance to empty its queue.
+			// With several loader threads the lock is not held during a load, so
+			// also wait for the tasks they are working on (_TasksInFlight only
+			// changes under the background lock, together with the queues).
 			FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
-			done = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty();
+			done = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty() && _TasksInFlight.load() == 0;
 		}
 
 		// exit loop if no entries in list
@@ -818,18 +926,49 @@ void TextureLoader::Update(void (*network_callback)(void))
 	}
 
 	TextureClass::Invalidate_Old_Unused_Textures(0);
+
+	// Per-level statistics: once everything requested during the level load has been applied.
+	if (_LevelStatsActive) {
+		bool idle;
+		{
+			FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
+			idle = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty() && _TasksInFlight.load() == 0;
+		}
+		if (idle) {
+			_LevelStatsActive = false;
+			const auto now = std::chrono::steady_clock::now();
+			const double total_ms = std::chrono::duration<double, std::milli>(now - _LevelStart).count();
+			const double drain_ms = std::chrono::duration<double, std::milli>(now - _LevelContinue).count();
+			char line[256];
+			snprintf(line, sizeof(line),
+				"Texture load: %d textures, %.1f ms decode (summed over %d thread%s), "
+				"queues drained %.1f ms after level load end (%.1f ms since level load start)",
+				_LoadCount.load(), double(_LoadMicroseconds.load()) / 1000.0, _TextureLoadThreadCount,
+				_TextureLoadThreadCount == 1 ? "" : "s", drain_ms, total_ms);
+			Texture_Load_Log(line);
+		}
+	}
 }
 
 void TextureLoader::Suspend_Texture_Load()
 {
 	WWASSERT_PRINT(Is_DX8_Thread(),"TextureLoader::Suspend_Texture_Load must be called from the main thread!");
 	TextureLoadSuspended=true;
+
+	// Start of a level load: reset the per-level texture statistics.
+	_LoadMicroseconds = 0;
+	_LoadCount = 0;
+	_LevelStatsActive = false;
+	_LevelStart = std::chrono::steady_clock::now();
 }
 
 void TextureLoader::Continue_Texture_Load()
 {
 	WWASSERT_PRINT(Is_DX8_Thread(),"TextureLoader::Continue_Texture_Load must be called from the main thread!");
 	TextureLoadSuspended=false;
+
+	_LevelContinue = std::chrono::steady_clock::now();
+	_LevelStatsActive = (_LevelStart != std::chrono::steady_clock::time_point());
 }
 
 void TextureLoader::Process_Foreground_Thumbnail(TextureLoadTaskClass *task)
@@ -892,6 +1031,7 @@ void TextureLoader::Begin_Load_And_Queue(TextureLoadTaskClass *task)
 		// it has something to do with visually important textures,
 		// like those in the foreground, starting their load last.
 		_BackgroundQueue.Push_Front(task);
+		Wake_Loader_Threads();
 	} else {
 		// unable to load.
 		task->Apply_Missing_Texture();
@@ -906,7 +1046,7 @@ void TextureLoader::Load_Thumbnail(TextureClass *tc)
 	WWASSERT(Is_DX8_Thread());
 
 	// load thumbnail texture
-	IDirect3DTexture9 *d3d_texture = Load_Thumbnail(tc->Get_Full_Path());
+	RhiTexture *d3d_texture = Load_Thumbnail(tc->Get_Full_Path());
 
 	// apply thumbnail to texture
 	tc->Apply_New_Surface(d3d_texture, false);
@@ -917,9 +1057,24 @@ void TextureLoader::Load_Thumbnail(TextureClass *tc)
 }
 
 
+static void Timed_Load(TextureLoadTaskClass *task)
+{
+	const auto start = std::chrono::steady_clock::now();
+	task->Load();
+	const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+	_LoadMicroseconds += us;
+	++_LoadCount;
+}
+
 void LoaderThreadClass::Thread_Function(void)
 {
+	// One thread: the original scheme, the background lock is held for the whole load.
+	const bool exclusive = (_TextureLoadThreadCount <= 1);
+
 	while (mRunning) {
+		TextureLoadTaskClass* task = nullptr;
+		bool loaded_exclusive = false;
+
 		// if there are no tasks on the background queue, no need to grab background lock.
 		if (!_BackgroundQueue.Is_Empty()) {
 			// Grab background load so other threads know we could be
@@ -929,19 +1084,53 @@ void LoaderThreadClass::Thread_Function(void)
 			// try to remove a task from the background queue. This could fail
 			// if another thread modified the queue between our test above and
 			// grabbing the lock.
-			TextureLoadTaskClass* task = _BackgroundQueue.Pop_Front();
+			task = _BackgroundQueue.Pop_Front();
 			if (task) {
 				// verify task is in proper state for background processing.
 				WWASSERT(task->Get_Type() == TextureLoadTaskClass::TASK_LOAD);
 				WWASSERT(task->Get_State() == TextureLoadTaskClass::STATE_LOAD_BEGUN);
 
-				// load mip map levels and return to foreground queue for final step.
-				task->Load();
-				_ForegroundQueue.Push_Back(task);
+				if (exclusive) {
+					// load mip map levels and return to foreground queue for final step.
+					Timed_Load(task);
+					_ForegroundQueue.Push_Back(task);
+					task = nullptr;
+					loaded_exclusive = true;
+				} else {
+					// Mark the task as being loaded; it is on no list until we push it back.
+					task->Set_In_Background_Load(true);
+					++_TasksInFlight;
+				}
 			}
 		}
 
-		Switch_Thread();
+		if (loaded_exclusive) {
+			Switch_Thread();
+			continue;
+		}
+
+		if (task) {
+			// More work queued: let another idle loader thread pick it up.
+			if (!_BackgroundQueue.Is_Empty()) {
+				_WakeCondition.notify_one();
+			}
+
+			// Load mip map levels outside the lock. Load() only reads files and writes the
+			// task's own locked CPU-side level memory.
+			Timed_Load(task);
+
+			// return to foreground queue for final step.
+			FastCriticalSectionClass::LockClass lock(_BackgroundCriticalSection);
+			_ForegroundQueue.Push_Back(task);
+			task->Set_In_Background_Load(false);
+			--_TasksInFlight;
+			continue;
+		}
+
+		// Idle: sleep until a task is queued (or briefly, to notice a stop request).
+		std::unique_lock<std::mutex> wake_lock(_WakeMutex);
+		_WakeCondition.wait_for(wake_lock, std::chrono::milliseconds(2),
+			[this] { return !_BackgroundQueue.Is_Empty() || !mRunning; });
 	}
 }
 
@@ -962,7 +1151,8 @@ TextureLoadTaskClass::TextureLoadTaskClass()
 	Reduction		(0),
 	Type				(TASK_NONE),
 	Priority			(PRIORITY_LOW),
-	State				(STATE_NONE)
+	State				(STATE_NONE),
+	InBackgroundLoad	(false)
 {
 	// because texture load tasks are pooled, the constructor and destructor
 	// don't need to do much. The work of attaching a task to a texture is
@@ -1030,6 +1220,7 @@ void TextureLoadTaskClass::Init(TextureClass* tc, TaskType type, PriorityType pr
 	Type				= type;
 	Priority			= priority;
 	State				= STATE_NONE;
+	InBackgroundLoad	= false;
 
 	D3DTexture		= 0;
 
@@ -1067,6 +1258,7 @@ void TextureLoadTaskClass::Deinit()
 	// task should not be on any list when it is being detached from texture.
 	WWASSERT(Next == nullptr);
 	WWASSERT(Prev == nullptr);
+	WWASSERT(!InBackgroundLoad);
 
 	WWASSERT(D3DTexture == nullptr);
 
@@ -1223,8 +1415,25 @@ static bool	Get_Texture_Information(
 	unsigned& h,
 	WW3DFormat& format,
 	unsigned& mip_count,
-	bool compressed)
+	bool compressed,
+	bool* is_hd = nullptr)
 {
+	if (is_hd) *is_hd = false;
+
+	// An HD replacement has its own size and format: the thumbnail caches (.thu) only
+	// describe the original, so read the replacement's DDS header instead.
+	if (compressed && HDTextures::Find(filename)) {
+		DDSFileClass dds_file(filename, reduction);
+		if (dds_file.Is_Available() && dds_file.Is_HD()) {
+			w = dds_file.Get_Width(0);
+			h = dds_file.Get_Height(0);
+			format = dds_file.Get_Format();
+			mip_count = dds_file.Get_Mip_Level_Count();
+			if (is_hd) *is_hd = true;
+			return true;
+		}
+	}
+
 	ThumbnailClass* thumb=nullptr;
 	ThumbnailManagerClass* thumb_man=ThumbnailManagerClass::Peek_List().Head();
 	while (thumb_man) {
@@ -1281,8 +1490,24 @@ bool TextureLoadTaskClass::Begin_Compressed_Load(void)
 {
 	unsigned orig_w,orig_h,orig_mip_count;
 	WW3DFormat orig_format;
-	if (!Get_Texture_Information(Texture->Get_Full_Path(),Get_Reduction(),orig_w,orig_h,orig_format,orig_mip_count,true)) {
+	bool is_hd=false;
+	if (!Get_Texture_Information(Texture->Get_Full_Path(),Get_Reduction(),orig_w,orig_h,orig_format,orig_mip_count,true,&is_hd)) {
 		return false;
+	}
+
+	// Keep HD replacements within the configured size limit by skipping their top mip levels.
+	if (is_hd) {
+		const unsigned max_size=HDTextures::Get_Max_Size();
+		unsigned extra=0;
+		while (orig_mip_count>extra+1 && ((orig_w>>extra)>max_size || (orig_h>>extra)>max_size)) {
+			++extra;
+		}
+		if (extra) {
+			Reduction+=extra;
+			if (!Get_Texture_Information(Texture->Get_Full_Path(),Get_Reduction(),orig_w,orig_h,orig_format,orig_mip_count,true)) {
+				return false;
+			}
+		}
 	}
 
 	// Destination size will be the next power of two square from the larger width and height...
@@ -1433,7 +1658,7 @@ void TextureLoadTaskClass::Unlock_Surfaces(void)
 	}
 
 #ifndef USE_MANAGED_TEXTURES
-	IDirect3DTexture9* tex = DX8Wrapper::_Create_DX8_Texture(Width, Height, Format, Texture->MipLevelCount,D3DPOOL_DEFAULT);
+	RhiTexture* tex = DX8Wrapper::_Create_DX8_Texture(Width, Height, Format, Texture->MipLevelCount,D3DPOOL_DEFAULT);
 	DX8CALL(UpdateTexture(D3DTexture,tex));
 	D3DTexture->Release();
 	D3DTexture=tex;

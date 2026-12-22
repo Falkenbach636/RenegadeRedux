@@ -17,6 +17,7 @@ set(WW3D2_SRC
     composite.cpp
     dazzle.cpp
     ddsfile.cpp
+    hdtexture.cpp
     decalmsh.cpp
     decalsys.cpp
     distlod.cpp
@@ -29,6 +30,7 @@ set(WW3D2_SRC
     dx8texman.cpp
     dx8vertexbuffer.cpp
     dx8wrapper.cpp
+    rhi/rhi.cpp
     dynamesh.cpp
     font3d.cpp
     formconv.cpp
@@ -68,6 +70,7 @@ set(WW3D2_SRC
     part_ldr.cpp
     pivot.cpp
     pointgr.cpp
+    fireparticles.cpp
     polyinfo.cpp
     predlod.cpp
     prim_anim.cpp
@@ -121,6 +124,7 @@ set(WW3D2_SRC
     composite.h
     dazzle.h
     ddsfile.h
+    hdtexture.h
     decalmsh.h
     decalsys.h
     distlod.h
@@ -135,6 +139,7 @@ set(WW3D2_SRC
     dx8texman.h
     dx8vertexbuffer.h
     dx8wrapper.h
+    rhi/rhi.h
     dynamesh.h
     font3d.h
     formconv.h
@@ -234,6 +239,97 @@ if(TARGET Freetype::Freetype)
 endif()
 
 target_sources(ww3d2 PRIVATE ${WW3D2_SRC})
+
+# Vulkan renderer (needs volk, vulkan-headers, VulkanMemoryAllocator and glslangValidator).
+find_package(volk CONFIG REQUIRED)
+find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+set(WW3D2_VULKAN_SRC
+    rhi/vulkan/vk_common.h
+    rhi/vulkan/vk_device.cpp
+    rhi/vulkan/vk_device.h
+    rhi/vulkan/vk_dlss.cpp
+    rhi/vulkan/vk_dlss.h
+    rhi/vulkan/vk_reflex.cpp
+    rhi/vulkan/vk_reflex.h
+    rhi/vulkan/vk_draw.cpp
+    rhi/vulkan/vk_fsr.cpp
+    rhi/vulkan/vk_fsr.h
+    rhi/vulkan/vk_format.cpp
+    rhi/vulkan/vk_interface.cpp
+    rhi/vulkan/vk_reference_caps.inl
+    rhi/vulkan/vk_resources.cpp
+    rhi/vulkan/vk_raytrace.cpp
+    rhi/vulkan/vk_volumetric.cpp
+    rhi/vulkan/vk_smoke.cpp
+    rhi/vulkan/vk_fire.cpp
+    rhi/vulkan/vk_grass.cpp
+    rhi/vulkan/vk_trees.cpp
+    rhi/vulkan/vk_dynlight.cpp
+    rhi/vulkan/vk_hdr.cpp
+    rhi/vulkan/vk_post.cpp
+    rhi/vulkan/vk_water.cpp
+    rhi/vulkan/vk_rocks.cpp
+    rhi/vulkan/vk_rockmap.cpp
+    rhi/vulkan/vk_weather.cpp
+    rhi/vulkan/vk_scene.cpp
+    rhi/vulkan/vk_upscale.cpp
+    rhi/vulkan/vk_vma.cpp
+)
+# Fixed-function emulation shaders, compiled to SPIR-V headers at build time.
+find_program(GLSLANG_VALIDATOR glslangValidator
+    HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/glslang" "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+set(WW3D2_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rhi/vulkan/shaders")
+set(WW3D2_SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/rhi_shaders")
+file(MAKE_DIRECTORY "${WW3D2_SHADER_OUT}")
+set(WW3D2_SHADER_HEADERS)
+# <name>.<stage> -> <name>_<stage>.h with the array <name>_<stage>_spv
+set(WW3D2_SHADERS ffp.vert ffp.frag motion.comp taau.comp rt_debug.comp rt_lighting.comp rt_denoise.comp rt_composite.comp rt_reflect.comp rt_gi.comp rt_gi_apply.comp rt_relight.comp rt_relight_apply.comp gamma.comp ffp_pn.tesc ffp_pn.tese rt_volumetric.comp rt_smoke.comp ffp_particle.vert grass.vert grass.frag tiberium.vert tiberium.frag tibmist.vert tibmist.frag tree.vert tree.frag rt_dynlight.comp hdr_bloom_down.comp hdr_bloom_up.comp hdr_tonemap.comp rt_water.comp post_focus.comp post_dof.comp post_mblur.comp rt_weather.comp rt_sparks.comp spark.vert spark.frag)
+foreach(shader ${WW3D2_SHADERS})
+    string(REPLACE "." "_" symbol "${shader}")
+    set(header "${WW3D2_SHADER_OUT}/${symbol}.h")
+    add_custom_command(
+        OUTPUT "${header}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 --vn ${symbol}_spv
+            -I"${WW3D2_SHADER_DIR}" -o "${header}" "${WW3D2_SHADER_DIR}/${shader}"
+        DEPENDS "${WW3D2_SHADER_DIR}/${shader}" "${WW3D2_SHADER_DIR}/ffp_common.glsl" "${WW3D2_SHADER_DIR}/rt_common.glsl" "${WW3D2_SHADER_DIR}/post_common.glsl" "${WW3D2_SHADER_DIR}/ffp_vert_body.glsl" "${WW3D2_SHADER_DIR}/clouds.glsl" "${WW3D2_SHADER_DIR}/sky_clouds.glsl" "${WW3D2_SHADER_DIR}/fire.glsl"
+        COMMENT "Compiling ${shader}"
+        VERBATIM)
+    list(APPEND WW3D2_SHADER_HEADERS "${header}")
+    list(APPEND WW3D2_VULKAN_SRC "rhi/vulkan/shaders/${shader}")
+endforeach()
+# ffp.frag once more for natural rock (rock.glsl, vk_rocks.cpp)
+set(header "${WW3D2_SHADER_OUT}/ffp_rock_frag.h")
+add_custom_command(
+    OUTPUT "${header}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -DROCK --vn ffp_rock_frag_spv
+        -I"${WW3D2_SHADER_DIR}" -o "${header}" "${WW3D2_SHADER_DIR}/ffp.frag"
+    DEPENDS "${WW3D2_SHADER_DIR}/ffp.frag" "${WW3D2_SHADER_DIR}/rock.glsl" "${WW3D2_SHADER_DIR}/ffp_common.glsl" "${WW3D2_SHADER_DIR}/crystal.glsl" "${WW3D2_SHADER_DIR}/cracks.glsl"
+    COMMENT "Compiling ffp.frag for rock"
+    VERBATIM)
+list(APPEND WW3D2_SHADER_HEADERS "${header}")
+list(APPEND WW3D2_VULKAN_SRC ${WW3D2_SHADER_HEADERS} rhi/vulkan/shaders/ffp_common.glsl rhi/vulkan/shaders/rt_common.glsl rhi/vulkan/shaders/post_common.glsl)
+target_include_directories(ww3d2 PRIVATE "${WW3D2_SHADER_OUT}")
+target_sources(ww3d2 PRIVATE ${WW3D2_VULKAN_SRC})
+target_link_libraries(ww3d2 PRIVATE volk::volk_headers GPUOpen::VulkanMemoryAllocator)
+target_compile_definitions(ww3d2 PRIVATE VK_NO_PROTOTYPES)
+
+# DLSS through NVIDIA Streamline: headers only at build time, DLLs loaded at run time if present.
+set(W3D_STREAMLINE_DIR "" CACHE PATH "NVIDIA Streamline SDK root (enables --upscaler dlss)")
+if(W3D_STREAMLINE_DIR AND EXISTS "${W3D_STREAMLINE_DIR}/include/sl.h")
+    target_include_directories(ww3d2 PRIVATE "${W3D_STREAMLINE_DIR}/include")
+    target_compile_definitions(ww3d2 PRIVATE W3D_RHI_DLSS)
+    target_link_libraries(ww3d2 PRIVATE wintrust crypt32)
+    message(STATUS "DLSS (Streamline) support: ${W3D_STREAMLINE_DIR}")
+endif()
+# FSR through the AMD FidelityFX API: headers only at build time, DLLs loaded at run time if present.
+set(W3D_FIDELITYFX_DIR "" CACHE PATH "AMD FidelityFX SDK root (enables --upscaler fsr)")
+if(W3D_FIDELITYFX_DIR AND EXISTS "${W3D_FIDELITYFX_DIR}/Kits/FidelityFX/api/include/ffx_api.h")
+    target_include_directories(ww3d2 PRIVATE
+        "${W3D_FIDELITYFX_DIR}/Kits/FidelityFX/api/include"
+        "${W3D_FIDELITYFX_DIR}/Kits/FidelityFX/upscalers/include")
+    target_compile_definitions(ww3d2 PRIVATE W3D_RHI_FSR)
+    message(STATUS "FSR (FidelityFX) support: ${W3D_FIDELITYFX_DIR}")
+endif()
 
 # This module needs building differently for the level editor
 if (W3D_TOOLS)

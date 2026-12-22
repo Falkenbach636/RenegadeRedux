@@ -246,6 +246,7 @@ void
 RenegadeDialogMgrClass::Goto_Location (LOCATION location)
 {
 	WWMEMLOG(MEM_GAMEDATA);
+	WWUI_Menu_Trace ("menu location %d opened", int(location));
 
 	switch (location)
 	{

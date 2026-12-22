@@ -469,6 +469,20 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 
 	Add_Txt (scrap);
 
+	{
+		// Module-relative address, so the fault can be resolved offline against the PDB even when
+		// symbols aren't available at runtime (ASLR makes the absolute address meaningless).
+		HMODULE fault_module = nullptr;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCSTR)context->ARCH_REG_IP, &fault_module) && fault_module != nullptr) {
+			char module_name[MAX_PATH] = {};
+			GetModuleFileNameA(fault_module, module_name, MAX_PATH);
+			sprintf(scrap, "Fault module: %s base %p, RVA 0x%" PRIXPTR "\r\n", module_name, (void *)fault_module,
+				(uintptr_t)(context->ARCH_REG_IP - (uintptr_t)fault_module));
+			Add_Txt(scrap);
+		}
+	}
+
 	/*
 	** Try to walk the stack. It might work....
 	*/
@@ -739,7 +753,8 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 	unsigned int *stackptr = (unsigned int*) context->ARCH_REG_STACK;
 
 	for (int j=0 ; j<2048 ; j++) {
-		if (IsBadReadPtr(stackptr, 4)) {
+		// The code-pointer test below reads a full pointer (8 bytes on x64), so check that much.
+		if (IsBadReadPtr(stackptr, sizeof(FARPROC))) {
 			/*
 			** The stack contents cannot be read so just print up question marks.
 			*/

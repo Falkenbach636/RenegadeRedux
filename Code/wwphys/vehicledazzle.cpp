@@ -72,6 +72,8 @@ const char *	BLINKLIGHT_NAME_PREFIX					= "REN_BLINKLIGHT";
  * HISTORY:                                                                                    *
  *   7/27/2001  gth : Created.                                                                 *
  *=============================================================================================*/
+float VehicleDazzleClass::LampBrightness = 1.0f;
+
 VehicleDazzleClass::VehicleDazzleClass(void) :
 	Type(HEADLIGHT_TYPE),
 	Model(nullptr),
@@ -163,7 +165,7 @@ void VehicleDazzleClass::Pre_Render_Update(VehiclePhysClass * parent)
 				** Turn on the headlights if the engine is on
 				*/
 				float intensity = (parent->Is_Engine_Enabled() ? 1.0f : 0.0f);
-				Model->Set_Dazzle_Color(Vector3(intensity,intensity,intensity));
+				Model->Set_Dazzle_Color(Vector3(intensity,intensity,intensity) * LampBrightness);
 				break;
 			}
 
@@ -182,7 +184,7 @@ void VehicleDazzleClass::Pre_Render_Update(VehiclePhysClass * parent)
 				float intensity = (parent->Is_Engine_Enabled() ? 1.0f : 0.0f);
 				intensity *= (is_braking ? 1.0f : 0.25f);
 
-				Model->Set_Dazzle_Color(Vector3(intensity,intensity,intensity));
+				Model->Set_Dazzle_Color(Vector3(intensity,intensity,intensity) * LampBrightness);
 				break;
 			}
 

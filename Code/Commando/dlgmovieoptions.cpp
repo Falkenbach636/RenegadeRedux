@@ -36,6 +36,7 @@
 
 #include "renegadedialog.h"
 #include "dlgmovieoptions.h"
+#include "movie.h"
 #include "listctrl.h"
 #include "pathutil.h"
 #include "BINKMovie.h"
@@ -226,41 +227,12 @@ MovieOptionsMenuClass::Begin_Play_Movie (void)
 		StringClass *filename = (StringClass *)list_ctrl->Get_Entry_Data (curr_sel, 0);
 
 		//
-		//	Play the movie (if it exists locally)
+		//	OpenW3D: play it from the game's data; the original asked for the movies CD instead
+		// (and its local-file check was inverted). A movie that is not installed is not played.
 		//
-		if (!cPathUtil::PathExists (filename->Peek_Buffer())) {
-			Play_Movie (filename->Peek_Buffer ());
-		} else {
-
-			//
-			//	Strip any path information off the filename
-			//
-			StringClass filename_only (filename->Peek_Buffer (), true);
-			const char *delimiter = ::strrchr (filename->Peek_Buffer (), '\\');
-			if (delimiter != nullptr) {
-				filename_only = delimiter + 1;
-			}
-
-			//
-			//	Try to find the CD...
-			//
-			StringClass cd_path;
-			if (CDVerifier.Get_CD_Path (cd_path)) {
-
-				//
-				//	Build a full-path to the movie on the CD
-				//
-				StringClass full_path = cd_path;
-				const size_t path_length = cd_path.Get_Length ();
-					if (path_length == 0 || cd_path[static_cast<int>(path_length - 1)] != '\\') {
-						full_path += "\\";
-					}
-				full_path += filename_only;
-				Play_Movie (full_path);
-			} else {
-				PendingMovieFilename = filename_only;
-				CDVerifier.Display_UI (this);
-			}
+		StringClass path;
+		if (MovieGameModeClass::Find_Movie_File (filename->Peek_Buffer (), path)) {
+			Play_Movie (path);
 		}
 	}
 
@@ -361,36 +333,4 @@ MovieOptionsMenuClass::On_Key_Down (uint32 key_id, uint32 key_data)
 }
 
 
-////////////////////////////////////////////////////////////////
-//
-//	HandleNotification
-//
-////////////////////////////////////////////////////////////////
-void
-MovieOptionsMenuClass::HandleNotification (CDVerifyEvent &event)
-{
-	if (event.Event () == CDVerifyEvent::VERIFIED) {
-
-		//
-		//	Get the path to the CD...
-		//
-		StringClass cd_path;
-		if (CDVerifier.Get_CD_Path (cd_path)) {
-
-			//
-			//	Build a full-path to the movie on the CD
-			//
-			StringClass full_path = cd_path;
-			const size_t path_length = cd_path.Get_Length ();
-				if (path_length == 0 || cd_path[static_cast<int>(path_length - 1)] != '\\') {
-					full_path += "/";
-				}
-			full_path += PendingMovieFilename;
-			Play_Movie (full_path);
-		}
-	}
-
-	PendingMovieFilename = "";
-	return ;
-}
 

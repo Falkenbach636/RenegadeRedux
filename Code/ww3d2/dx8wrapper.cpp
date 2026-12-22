@@ -66,9 +66,8 @@
 #include "missingtexture.h"
 #include "thread.h"
 #include <bit>
+#include <vector>
 #include <stdio.h>
-#include <d3dx9core.h>
-#include "dxerr_compat.h"
 #include "pot.h"
 #include "wwprofile.h"
 #include "ffactory.h"
@@ -100,6 +99,7 @@ int								DX8Wrapper::ResolutionHeight							= DEFAULT_RESOLUTION_HEIGHT;
 int								DX8Wrapper::BitDepth										= DEFAULT_BIT_DEPTH;
 int								DX8Wrapper::TextureBitDepth							= DEFAULT_TEXTURE_BIT_DEPTH;
 bool								DX8Wrapper::IsWindowed									= false;
+bool								DX8Wrapper::IsBorderless								= true;	// OpenW3D: Windowed=0 means borderless unless Borderless=0
 
 D3DMATRIX						DX8Wrapper::old_world;
 D3DMATRIX						DX8Wrapper::old_view;
@@ -109,18 +109,18 @@ bool								DX8Wrapper::world_identity;
 unsigned							DX8Wrapper::RenderStates[256];
 unsigned							DX8Wrapper::TextureStageStates[MAX_TEXTURE_STAGES][32];
 unsigned							DX8Wrapper::TextureSamplerStates[MAX_TEXTURE_STAGES][14];
-IDirect3DBaseTexture9 *		DX8Wrapper::Textures[MAX_TEXTURE_STAGES];
+RhiBaseTexture *		DX8Wrapper::Textures[MAX_TEXTURE_STAGES];
 RenderStateStruct				DX8Wrapper::render_state;
 unsigned							DX8Wrapper::render_state_changed;
 
 bool								DX8Wrapper::FogEnable									= false;
 D3DCOLOR							DX8Wrapper::FogColor										= 0;
 
-IDirect3D9 *					DX8Wrapper::D3DInterface								= nullptr;
-IDirect3DDevice9 *			DX8Wrapper::D3DDevice									= nullptr;
-IDirect3DSurface9 *			DX8Wrapper::CurrentRenderTarget						= nullptr;
-IDirect3DSurface9 *			DX8Wrapper::DefaultRenderTarget						= nullptr;
-IDirect3DSurface9 *			DX8Wrapper::DefaultDepthBuffer						= nullptr;
+RhiInterface *					DX8Wrapper::D3DInterface								= nullptr;
+RhiDevice *			DX8Wrapper::D3DDevice									= nullptr;
+RhiSurface *			DX8Wrapper::CurrentRenderTarget						= nullptr;
+RhiSurface *			DX8Wrapper::DefaultRenderTarget						= nullptr;
+RhiSurface *			DX8Wrapper::DefaultDepthBuffer						= nullptr;
 bool								DX8Wrapper::IsRenderToTexture							= false;
 
 unsigned							DX8Wrapper::matrix_changes								= 0;
@@ -168,48 +168,22 @@ static DynamicVectorClass<StringClass>					_RenderDeviceShortNameTable;
 static DynamicVectorClass<RenderDeviceDescClass>	_RenderDeviceDescriptionTable;
 
 
-typedef IDirect3D9* (WINAPI *Direct3DCreate8Type) (UINT SDKVersion);
-Direct3DCreate8Type	Direct3DCreate8Ptr = nullptr;
-SharedObject *D3D9Lib = nullptr;
-
 /***********************************************************************************
 **
 ** DX8Wrapper Implementation
 **
 ***********************************************************************************/
 
-const char *Get_D3D9_Object_Name()
+void Log_DX8_ErrorCode([[maybe_unused]] HRESULT res)
 {
-	// FIXME: support overriding object using config (args, ini, register, envvar)
-#ifdef _WIN32
-	return "d3d9.dll";
-#elif defined (__ELF__)
-	return "libdxvk_d3d9.so.0";
-#elif defined (__MACH__)
-	return "libdxvk_d3d9.0.dylib";
-#else
-	static_assert(false, "Unknown d3d9 name");
-#endif
-}
-
-void Log_DX8_ErrorCode(HRESULT res)
-{
-	const char *error_string = DXGetErrorStringA(res);
-
-	if (error_string != nullptr) {
-		WWDEBUG_SAY(("%s", error_string));
-	}
+	WWDEBUG_SAY(("Render error 0x%08x\r\n", unsigned(res)));
 
 	WWASSERT(0);
 }
 
-void Non_Fatal_Log_DX8_ErrorCode(HRESULT res,[[maybe_unused]] const char * file,[[maybe_unused]] int line)
+void Non_Fatal_Log_DX8_ErrorCode([[maybe_unused]] HRESULT res,[[maybe_unused]] const char * file,[[maybe_unused]] int line)
 {
-	const char *error_string = DXGetErrorStringA(res);
-
-	if (error_string != nullptr) {
-		WWDEBUG_SAY(("DX8 Error: %s, File: %s, Line: %d\r\n",error_string,file,line));
-	}
+	WWDEBUG_SAY(("Render error 0x%08x, File: %s, Line: %d\r\n", unsigned(res), file, line));
 }
 
 
@@ -254,18 +228,12 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 	Invalidate_Cached_Render_States();
 
 	if (!lite) {
-		D3D9Lib = SharedObject::LoadObject(Get_D3D9_Object_Name());
-
-		if (D3D9Lib == nullptr) return false;
-
-		Direct3DCreate8Ptr = reinterpret_cast<Direct3DCreate8Type>(D3D9Lib->LoadFunction("Direct3DCreate9"));
-		if (Direct3DCreate8Ptr) {
-
+		{
 			/*
-			** Create the D3D interface object
+			** Create the render API interface object
 			*/
-			WWDEBUG_SAY(("Create Direct3D8\n"));
-			D3DInterface = Direct3DCreate8Ptr(D3D_SDK_VERSION);		// TODO: handle failure cases...
+			WWDEBUG_SAY(("Create render interface\n"));
+			D3DInterface = Rhi_Create_Interface();
 			if (D3DInterface == nullptr) {
 				return(false);
 			}
@@ -282,10 +250,17 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 	return(true);
 }
 
+#ifdef _WIN32
+static void Restore_Monitor_Mode(void);	// OpenW3D, below
+#endif
+
 void DX8Wrapper::Shutdown(void)
 {
+#ifdef _WIN32
+	Restore_Monitor_Mode();	// OpenW3D: Vulkan fullscreen
+#endif
 	if (D3DDevice) {
-		Set_Render_Target ((IDirect3DSurface9 *)nullptr);
+		Set_Render_Target ((RhiSurface *)nullptr);
 
 		// If in full screen, reset device to windowed mode before releasing it. This is an attempt to
 		// fix some random bugs and crashes on some devices.
@@ -309,26 +284,21 @@ void DX8Wrapper::Shutdown(void)
 		Release_Device();
 	}
 
-	if (D3DInterface) {
-		D3DInterface->Release();
-		D3DInterface=nullptr;
-
-	}
 	for (int i = 0; i < MAX_TEXTURE_STAGES; i++) {
 		if (Textures[i]) {
 			Textures[i]->Release();
 			Textures[i] = nullptr;
 		}
 	}
+	// Last: releasing the interface unloads the API library.
+	if (D3DInterface) {
+		D3DInterface->Release();
+		D3DInterface=nullptr;
+	}
 
 	_RenderDeviceNameTable.Delete_All();
 	_RenderDeviceShortNameTable.Delete_All();
 	_RenderDeviceDescriptionTable.Delete_All();
-
-	if (D3D9Lib) {
-		delete D3D9Lib;
-		D3D9Lib = nullptr;
-	}
 
 	IsInitted = false;
 }
@@ -520,6 +490,17 @@ bool DX8Wrapper::Reset_Device(void)
 		// Release all non-MANAGED stuff
 		WW3D::_Invalidate_Textures();
 
+		// OpenW3D: D3D9 refuses Reset while a D3DPOOL_DEFAULT resource is still referenced, and a
+		// texture bound to a stage or a render target set on the device counts. In a level these are
+		// text textures (the stage cache holds a reference); unbind everything (resolution change in game).
+		Set_Render_Target ((RhiSurface *)nullptr);
+		for (unsigned stage = 0; stage < MAX_TEXTURE_STAGES; ++stage) {
+			Set_Texture (stage, nullptr);
+			Set_DX8_Texture (stage, nullptr);	// drops the reference the stage cache holds
+		}
+		for (DWORD stage = MAX_TEXTURE_STAGES; stage < 8; ++stage) {
+			D3DDevice->SetTexture (stage, nullptr);
+		}
 		Set_Vertex_Buffer (nullptr);
 		Set_Index_Buffer (nullptr, 0);
 		DynamicVBAccessClass::_Deinit();
@@ -699,6 +680,117 @@ bool DX8Wrapper::Set_Render_Device
 	return false;
 }
 
+#ifdef _WIN32
+// Monitor area for the Vulkan borderless fullscreen window: OPENW3D_MONITOR=n picks the n-th monitor
+// (EnumDisplayMonitors order), otherwise the monitor the window is on.
+static BOOL CALLBACK Enum_Monitor(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+{
+	std::vector<HMONITOR> *list = reinterpret_cast<std::vector<HMONITOR> *>(data);
+	list->push_back(monitor);
+	return TRUE;
+}
+
+static HMONITOR Get_Game_Monitor(HWND hwnd)
+{
+	HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+	const char *pick = getenv("OPENW3D_MONITOR");
+	if (pick != nullptr && atoi(pick) > 0) {
+		std::vector<HMONITOR> monitors;
+		EnumDisplayMonitors(nullptr, nullptr, Enum_Monitor, reinterpret_cast<LPARAM>(&monitors));
+		if (size_t(atoi(pick)) <= monitors.size()) {
+			monitor = monitors[atoi(pick) - 1];
+		}
+	}
+	return monitor;
+}
+
+static void Get_Fullscreen_Monitor_Rect(HWND hwnd, RECT &area)
+{
+	HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+	const char *pick = getenv("OPENW3D_MONITOR");
+	if (pick != nullptr && atoi(pick) > 0) {
+		std::vector<HMONITOR> monitors;
+		EnumDisplayMonitors(nullptr, nullptr, Enum_Monitor, reinterpret_cast<LPARAM>(&monitors));
+		if (size_t(atoi(pick)) <= monitors.size()) {
+			monitor = monitors[atoi(pick) - 1];
+		}
+	}
+	MONITORINFO info = { sizeof(MONITORINFO) };
+	if (GetMonitorInfo(monitor, &info)) {
+		area = info.rcMonitor;
+	} else {
+		area = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+	}
+}
+
+// OpenW3D: Vulkan fullscreen switches the display mode of the monitor the game is on (D3D9 exclusive
+// fullscreen does this itself). CDS_FULLSCREEN makes the change temporary: Windows gives the desktop
+// mode back when the game exits; Restore_Monitor_Mode does it on alt-tab and mode switches.
+static char ChangedMonitorDevice[CCHDEVICENAME] = "";
+
+static bool Change_Monitor_Mode(HWND hwnd, int width, int height)
+{
+	MONITORINFOEXA info;
+	info.cbSize = sizeof(info);
+	if (!GetMonitorInfoA(Get_Game_Monitor(hwnd), &info)) {
+		return false;
+	}
+	DEVMODEA mode = {};
+	mode.dmSize = sizeof(mode);
+	if (EnumDisplaySettingsA(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+		int(mode.dmPelsWidth) == width && int(mode.dmPelsHeight) == height) {
+		return true;	// already in that mode
+	}
+	mode = {};
+	mode.dmSize = sizeof(mode);
+	mode.dmPelsWidth = DWORD(width);
+	mode.dmPelsHeight = DWORD(height);
+	mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+	if (ChangeDisplaySettingsExA(info.szDevice, &mode, nullptr, CDS_FULLSCREEN, nullptr) != DISP_CHANGE_SUCCESSFUL) {
+		WWRELEASE_SAY(("Fullscreen: %s can't show %d x %d, scaling instead\n", info.szDevice, width, height));
+		return false;
+	}
+	strncpy(ChangedMonitorDevice, info.szDevice, sizeof(ChangedMonitorDevice) - 1);
+	ChangedMonitorDevice[sizeof(ChangedMonitorDevice) - 1] = 0;
+	return true;
+}
+
+static void Restore_Monitor_Mode(void)
+{
+	if (ChangedMonitorDevice[0] != 0) {
+		ChangeDisplaySettingsExA(ChangedMonitorDevice, nullptr, nullptr, 0, nullptr);
+		ChangedMonitorDevice[0] = 0;
+	}
+}
+
+// A frameless window covering the monitor (borderless, and Vulkan fullscreen after the mode change).
+// Not topmost, so alt-tab and other monitors behave like with any other window.
+static void Cover_Monitor(HWND hwnd, bool activate)
+{
+	SetWindowLong(hwnd, GWL_STYLE, WS_POPUP);
+	RECT area;
+	Get_Fullscreen_Monitor_Rect(hwnd, area);
+	SetWindowPos(hwnd, HWND_NOTOPMOST, area.left, area.top, area.right - area.left, area.bottom - area.top,
+		SWP_SHOWWINDOW|SWP_NOCOPYBITS|SWP_FRAMECHANGED|(activate ? 0 : SWP_NOACTIVATE));
+}
+
+// A framed window whose client area is width x height, centred on the monitor it is on.
+static void Frame_Window(HWND hwnd, int width, int height)
+{
+	const DWORD style = WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
+	SetWindowLong(hwnd, GWL_STYLE, style);
+	RECT rect = { 0, 0, width, height };
+	AdjustWindowRectEx(&rect, style, (GetMenu(hwnd) != nullptr), GetWindowLong(hwnd, GWL_EXSTYLE));
+	RECT area;
+	Get_Fullscreen_Monitor_Rect(hwnd, area);
+	const int w = rect.right - rect.left;
+	const int h = rect.bottom - rect.top;
+	const int x = area.left + std::max(0, int((area.right - area.left) - w) / 2);
+	const int y = area.top + std::max(0, int((area.bottom - area.top) - h) / 2);
+	SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, w, h, SWP_SHOWWINDOW|SWP_NOCOPYBITS|SWP_FRAMECHANGED);
+}
+#endif
+
 bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int windowed, bool resize_window)
 {
 	WWASSERT(IsInitted);
@@ -739,12 +831,14 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 
 	_PresentParameters.BackBufferWidth = ResolutionWidth;
 	_PresentParameters.BackBufferHeight = ResolutionHeight;
-	_PresentParameters.BackBufferCount = IsWindowed ? 1 : 2;
+	// OpenW3D: a borderless window presents like any window (no exclusive mode).
+	const bool desktop_present = IsWindowed || IsBorderless;
+	_PresentParameters.BackBufferCount = desktop_present ? 1 : 2;
 
 	_PresentParameters.MultiSampleType = D3DMULTISAMPLE_NONE;
-	_PresentParameters.SwapEffect = IsWindowed ? D3DSWAPEFFECT_DISCARD : D3DSWAPEFFECT_FLIP;		// Shouldn't this be D3DSWAPEFFECT_FLIP?
+	_PresentParameters.SwapEffect = desktop_present ? D3DSWAPEFFECT_DISCARD : D3DSWAPEFFECT_FLIP;		// Shouldn't this be D3DSWAPEFFECT_FLIP?
 	_PresentParameters.hDeviceWindow = _Hwnd;
-	_PresentParameters.Windowed = IsWindowed;
+	_PresentParameters.Windowed = desktop_present;
 
 	_PresentParameters.EnableAutoDepthStencil = true;				// Driver will attempt to match Z-buffer depth
 	_PresentParameters.Flags=0;											// We're not going to lock the backbuffer
@@ -762,7 +856,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	D3DInterface->GetAdapterDisplayMode( CurRenderDevice, &DesktopMode );
 	_PresentParameters.BackBufferFormat = DesktopMode.Format;
 
-	if (IsWindowed) {
+	if (desktop_present) {
 		WWDEBUG_SAY(("Initializing windowed mode\r\n"));
 
 // 10/23/01 - Denzil - DX window initialization
@@ -771,10 +865,18 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		** IS NOT A CHILD WINDOW.  :)
 		*/
 		if ((::GetWindowLong(_Hwnd, GWL_STYLE) & WS_CHILD) == 0) {
-			::SetWindowLong(_Hwnd, GWL_STYLE, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN);
+			if (IsWindowed) {
+				::SetWindowLong(_Hwnd, GWL_STYLE, WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN);
 
-			// Always resize the window to the desired resolution in windowed mode.
-			resize_window = true;
+				// Always resize the window to the desired resolution in windowed mode.
+				resize_window = true;
+			} else {
+#ifdef _WIN32
+				// OpenW3D: borderless window covering the monitor; the back buffer is scaled to it.
+				Cover_Monitor(_Hwnd, false);
+#endif
+				resize_window = false;
+			}
 		}
 // End Denzil - DX window initialzaion
 
@@ -821,13 +923,16 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		// For fullscreen set the window style to WS_POPUP (Recommended in DX docs)
 		SetWindowLong(_Hwnd, GWL_STYLE, WS_POPUP);
 
-		// Set fullscreen window position to top left and resize to cover entire display.
-		// Recommended in DX docs to prevent other windows on the desktop from attempting
-		// to repaint. This also prevents the OS from spending time calculating invalid
-		// rects for windows that will never been seen.
-		SetWindowPos(_Hwnd, HWND_TOPMOST, 0, 0,
-			GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
-			SWP_SHOWWINDOW|SWP_NOCOPYBITS);
+		// Vulkan: borderless fullscreen on the monitor the window is on (or OPENW3D_MONITOR=n, the
+		// n-th monitor, 1 = primary order of EnumDisplayMonitors). The display mode is not changed;
+		// the back buffer (ResolutionWidth x ResolutionHeight) is scaled to the monitor at present.
+		// Not topmost, so alt-tab and other monitors behave like with any other window.
+		// OpenW3D: "Fullscreen" first switches the monitor to the resolution (Borderless doesn't).
+		Change_Monitor_Mode(_Hwnd, ResolutionWidth, ResolutionHeight);
+		RECT area;
+		Get_Fullscreen_Monitor_Rect(_Hwnd, area);
+		SetWindowPos(_Hwnd, HWND_TOP, area.left, area.top, area.right - area.left, area.bottom - area.top,
+			SWP_SHOWWINDOW|SWP_NOCOPYBITS|SWP_FRAMECHANGED|SWP_NOACTIVATE);	// activation is left to ShowWindow
 
 		// We already resized the window
 		resize_window = false;
@@ -1020,7 +1125,7 @@ const char * DX8Wrapper::Get_Render_Device_Name(int device_index)
 	return _RenderDeviceShortNameTable[device_index];
 }
 
-bool DX8Wrapper::Set_Device_Resolution(int width,int height,int /*bits*/,int /*windowed*/, bool /*resize_window*/)
+bool DX8Wrapper::Set_Device_Resolution(int width,int height,int /*bits*/,int /*windowed*/, bool resize_window)
 {
 	if (D3DDevice != nullptr) {
 
@@ -1030,11 +1135,92 @@ bool DX8Wrapper::Set_Device_Resolution(int width,int height,int /*bits*/,int /*w
 		if (height != -1) {
 			_PresentParameters.BackBufferHeight = ResolutionHeight = height;
 		}
-// FIXME TODO: support changing windowed status and changing the bit depth
+#ifdef _WIN32
+		// OpenW3D: a window shows the back buffer 1:1, so in windowed mode the client area follows the
+		// new resolution (the window keeps its position). Fullscreen (borderless with Vulkan) keeps
+		// the window covering the monitor; the back buffer is scaled to it at present.
+		if (resize_window && IsWindowed && _Hwnd != nullptr && (::GetWindowLong(_Hwnd, GWL_STYLE) & WS_CHILD) == 0) {
+			RECT rect = { 0, 0, ResolutionWidth, ResolutionHeight };
+			::AdjustWindowRectEx(&rect, ::GetWindowLong(_Hwnd, GWL_STYLE), (::GetMenu(_Hwnd) != nullptr), ::GetWindowLong(_Hwnd, GWL_EXSTYLE));
+			::SetWindowPos(_Hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+				SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+		}
+#endif
+#ifdef _WIN32
+		// OpenW3D: Vulkan fullscreen: the monitor follows the new resolution.
+		if (!IsWindowed && !IsBorderless && _Hwnd != nullptr) {
+			Change_Monitor_Mode(_Hwnd, ResolutionWidth, ResolutionHeight);
+			Cover_Monitor(_Hwnd, false);
+		}
+#endif
+// FIXME TODO: support changing windowed status and changing the bit depth (OpenW3D: see Set_Display_Mode)
 		return Reset_Device();
 	} else {
 		return false;
 	}
+}
+
+// OpenW3D: switch between fullscreen, windowed and borderless while the game runs (Video tab).
+bool DX8Wrapper::Set_Display_Mode(int mode, int width, int height)
+{
+	if (D3DDevice == nullptr) {
+		return false;
+	}
+	if (width > 0) ResolutionWidth = width;
+	if (height > 0) ResolutionHeight = height;
+	IsWindowed = (mode == DISPLAY_MODE_WINDOWED);
+	if (!IsWindowed) {
+		IsBorderless = (mode == DISPLAY_MODE_BORDERLESS);
+	}
+	const bool desktop_present = IsWindowed || IsBorderless;
+
+	_PresentParameters.BackBufferWidth = ResolutionWidth;
+	_PresentParameters.BackBufferHeight = ResolutionHeight;
+	_PresentParameters.Windowed = desktop_present;
+	_PresentParameters.BackBufferCount = desktop_present ? 1 : 2;
+	_PresentParameters.SwapEffect = desktop_present ? D3DSWAPEFFECT_DISCARD : D3DSWAPEFFECT_FLIP;
+	_PresentParameters.FullScreen_RefreshRateInHz = D3DPRESENT_RATE_DEFAULT;
+
+#ifdef _WIN32
+	if (_Hwnd != nullptr && (::GetWindowLong(_Hwnd, GWL_STYLE) & WS_CHILD) == 0) {
+		if (mode == DISPLAY_MODE_FULLSCREEN) {
+			Change_Monitor_Mode(_Hwnd, ResolutionWidth, ResolutionHeight);
+			Cover_Monitor(_Hwnd, true);
+		} else {
+			Restore_Monitor_Mode();
+			if (IsWindowed) {
+				Frame_Window(_Hwnd, ResolutionWidth, ResolutionHeight);
+			} else {
+				Cover_Monitor(_Hwnd, true);
+			}
+		}
+	}
+#endif
+	Render2DClass::Set_Screen_Resolution(RectClass(0, 0, float(ResolutionWidth), float(ResolutionHeight)));
+	return Reset_Device();
+}
+
+// OpenW3D: Vulkan fullscreen gives the desktop its mode back while the game is in the background
+// (and minimises, like exclusive fullscreen), and takes it again when the game comes back.
+void DX8Wrapper::On_Activate_App(bool active)
+{
+#ifdef _WIN32
+	if (D3DDevice == nullptr || _Hwnd == nullptr || IsWindowed || IsBorderless) {
+		return;
+	}
+	if (active) {
+		Change_Monitor_Mode(_Hwnd, ResolutionWidth, ResolutionHeight);
+		if (IsIconic(_Hwnd)) {
+			ShowWindow(_Hwnd, SW_RESTORE);
+		}
+		Cover_Monitor(_Hwnd, false);
+	} else if (ChangedMonitorDevice[0] != 0) {
+		Restore_Monitor_Mode();
+		ShowWindow(_Hwnd, SW_MINIMIZE);
+	}
+#else
+	(void)active;
+#endif
 }
 
 void DX8Wrapper::Get_Device_Resolution(int & set_w,int & set_h,int & set_bits,bool & set_windowed)
@@ -1094,6 +1280,7 @@ bool DX8Wrapper::Registry_Save_Render_Device( const char *sub_key, int device, i
 	registry->Set_Int( VALUE_NAME_RENDER_DEVICE_HEIGHT, height );
 	registry->Set_Int( VALUE_NAME_RENDER_DEVICE_DEPTH, depth );
 	registry->Set_Bool( VALUE_NAME_RENDER_DEVICE_WINDOWED, windowed );
+	registry->Set_Bool( VALUE_NAME_RENDER_DEVICE_BORDERLESS, IsBorderless );	// OpenW3D
 	registry->Set_Int( VALUE_NAME_RENDER_DEVICE_TEXTURE_DEPTH, texture_depth );
 
 	delete registry;
@@ -1104,6 +1291,13 @@ bool DX8Wrapper::Registry_Load_Render_Device( const char * sub_key, bool resize_
 {
 	char	name[ 200 ];
 	int	width,height,depth,windowed;
+
+	{	// OpenW3D: Windowed=0 is a borderless window unless Borderless=0 (then real fullscreen)
+		RegistryClass registry( sub_key );
+		if ( registry.Is_Valid() ) {
+			IsBorderless = registry.Get_Int( VALUE_NAME_RENDER_DEVICE_BORDERLESS, 1 ) != 0;
+		}
+	}
 
 	if (	Registry_Load_Render_Device(	sub_key,
 													name,
@@ -1469,16 +1663,125 @@ void DX8Wrapper::Begin_Scene(void)
 	DX8CALL(BeginScene());
 }
 
+/*
+** Frame capture (render comparison harness)
+*/
+static StringClass	_FrameCapturePath;
+static bool				_FrameCapturePending = false;
+static bool				_FrameCaptureSucceeded = false;
+
+void DX8Wrapper::Request_Frame_Capture(const char *tga_path)
+{
+	_FrameCapturePath = tga_path;
+	_FrameCapturePending = true;
+}
+
+bool DX8Wrapper::Is_Frame_Capture_Pending(void)
+{
+	return _FrameCapturePending;
+}
+
+bool DX8Wrapper::Get_Last_Frame_Capture_Succeeded(void)
+{
+	return _FrameCaptureSucceeded;
+}
+
+static bool Write_TGA_24(const char *path, unsigned width, unsigned height, const unsigned char *bgr_top_down)
+{
+	FILE *f = fopen(path, "wb");
+	if (f == nullptr) {
+		return false;
+	}
+	unsigned char header[18] = {};
+	header[2] = 2;											// uncompressed true-color
+	header[12] = (unsigned char)(width & 0xFF);
+	header[13] = (unsigned char)(width >> 8);
+	header[14] = (unsigned char)(height & 0xFF);
+	header[15] = (unsigned char)(height >> 8);
+	header[16] = 24;										// bits per pixel
+	header[17] = 0x20;									// origin: top-left
+	bool ok = fwrite(header, 1, sizeof(header), f) == sizeof(header);
+	ok = ok && fwrite(bgr_top_down, 1, (size_t)width * height * 3, f) == (size_t)width * height * 3;
+	fclose(f);
+	return ok;
+}
+
+static bool Capture_Back_Buffer_To_TGA(RhiDevice *device, const char *path)
+{
+	RhiSurface *back_buffer = nullptr;
+	if (FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer)) || back_buffer == nullptr) {
+		return false;
+	}
+
+	D3DSURFACE_DESC desc;
+	back_buffer->GetDesc(&desc);
+
+	// GetRenderTargetData can't read multisampled surfaces: resolve into a plain render target first.
+	RhiSurface *source = back_buffer;
+	RhiSurface *resolved = nullptr;
+	if (desc.MultiSampleType != D3DMULTISAMPLE_NONE) {
+		if (FAILED(device->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &resolved, nullptr)) ||
+			FAILED(device->StretchRect(back_buffer, nullptr, resolved, nullptr, D3DTEXF_NONE))) {
+			if (resolved) resolved->Release();
+			back_buffer->Release();
+			return false;
+		}
+		source = resolved;
+	}
+
+	RhiSurface *sysmem = nullptr;
+	bool ok = SUCCEEDED(device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sysmem, nullptr)) &&
+		SUCCEEDED(device->GetRenderTargetData(source, sysmem));
+
+	if (ok) {
+		D3DLOCKED_RECT lr;
+		ok = SUCCEEDED(sysmem->LockRect(&lr, nullptr, D3DLOCK_READONLY));
+		if (ok) {
+			std::vector<unsigned char> bgr((size_t)desc.Width * desc.Height * 3);
+			for (unsigned y = 0; y < desc.Height; ++y) {
+				const unsigned char *row = (const unsigned char *)lr.pBits + (size_t)y * lr.Pitch;
+				unsigned char *dst = &bgr[(size_t)y * desc.Width * 3];
+				for (unsigned x = 0; x < desc.Width; ++x) {
+					if (desc.Format == D3DFMT_X8R8G8B8 || desc.Format == D3DFMT_A8R8G8B8) {
+						dst[x * 3 + 0] = row[x * 4 + 0];
+						dst[x * 3 + 1] = row[x * 4 + 1];
+						dst[x * 3 + 2] = row[x * 4 + 2];
+					} else {
+						// 16-bit R5G6B5 fallback
+						const unsigned short p = ((const unsigned short *)row)[x];
+						dst[x * 3 + 0] = (unsigned char)(((p >> 0) & 0x1F) * 255 / 31);
+						dst[x * 3 + 1] = (unsigned char)(((p >> 5) & 0x3F) * 255 / 63);
+						dst[x * 3 + 2] = (unsigned char)(((p >> 11) & 0x1F) * 255 / 31);
+					}
+				}
+			}
+			sysmem->UnlockRect();
+			ok = Write_TGA_24(path, desc.Width, desc.Height, bgr.data());
+		}
+	}
+
+	if (sysmem) sysmem->Release();
+	if (resolved) resolved->Release();
+	back_buffer->Release();
+	return ok;
+}
+
 void DX8Wrapper::End_Scene(bool flip_frames)
 {
 	DX8_THREAD_ASSERT();
 	DX8CALL(EndScene());
 
+	if (flip_frames && _FrameCapturePending) {
+		_FrameCaptureSucceeded = Capture_Back_Buffer_To_TGA(_Get_D3D_Device8(), _FrameCapturePath.Peek_Buffer());
+		WWDEBUG_SAY(("Frame capture %s: %s\n", _FrameCapturePath.Peek_Buffer(), _FrameCaptureSucceeded ? "ok" : "FAILED"));
+		_FrameCapturePending = false;
+	}
+
 	if (flip_frames) {
 		// JANI HACK! Some objects flicker on ATI Radeons. This can be fixed by locking the back buffer before flipping.
 		// Remember that for this to work the back buffers need to have been create as lockable!
 		if (Get_Current_Caps()->Get_Vendor()==DX8Caps::VENDOR_ATI) {
-			IDirect3DSurface9 * bb;
+			RhiSurface * bb;
 			DX8CALL(GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&bb));
 			D3DLOCKED_RECT rect;
 			HRESULT res=bb->LockRect(
@@ -1641,7 +1944,7 @@ void DX8Wrapper::Set_Vertex_Buffer(const VertexBufferClass* vb)
 //
 // ----------------------------------------------------------------------------
 
-void DX8Wrapper::Set_Index_Buffer(const IndexBufferClass* ib,unsigned short index_base_offset)
+void DX8Wrapper::Set_Index_Buffer(const IndexBufferClass* ib,unsigned int index_base_offset)
 {
 	render_state.iba_offset=0;
 	if (render_state.index_buffer) {
@@ -1685,7 +1988,7 @@ void DX8Wrapper::Set_Vertex_Buffer(const DynamicVBAccessClass& vba_)
 //
 // ----------------------------------------------------------------------------
 
-void DX8Wrapper::Set_Index_Buffer(const DynamicIBAccessClass& iba_,unsigned short index_base_offset)
+void DX8Wrapper::Set_Index_Buffer(const DynamicIBAccessClass& iba_,unsigned int index_base_offset)
 {
 	if (render_state.index_buffer) render_state.index_buffer->Release_Engine_Ref();
 
@@ -1707,10 +2010,10 @@ void DX8Wrapper::Set_Index_Buffer(const DynamicIBAccessClass& iba_,unsigned shor
 
 void DX8Wrapper::Draw_Sorting_IB_VB(
 	unsigned primitive_type,
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	WWASSERT(render_state.vertex_buffer_type==BUFFER_TYPE_SORTING || render_state.vertex_buffer_type==BUFFER_TYPE_DYNAMIC_SORTING);
 	WWASSERT(render_state.index_buffer_type==BUFFER_TYPE_SORTING || render_state.index_buffer_type==BUFFER_TYPE_DYNAMIC_SORTING);
@@ -1751,16 +2054,16 @@ void DX8Wrapper::Draw_Sorting_IB_VB(
 	}
 
 	// Fill dynamic index buffer with sorting index buffer vertices
-	DynamicIBAccessClass dyn_ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(index_count));
+	DynamicIBAccessClass dyn_ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(index_count));
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&dyn_ib_access);
-		unsigned short* dest=lock.Get_Index_Array();
-		unsigned short* src=nullptr;
+		unsigned int* dest=lock.Get_Index_Array();
+		unsigned int* src=nullptr;
 		src=static_cast<SortingIndexBufferClass*>(render_state.index_buffer)->index_buffer;
 		src+=render_state.iba_offset+start_index;
 
-		for (unsigned short i=0;i<index_count;++i) {
-			unsigned short index=*src++;
+		for (unsigned int i=0;i<index_count;++i) {
+			unsigned int index=*src++;
 			index-=min_vertex_index;
 			WWASSERT(index<vertex_count);
 			*dest++=index;
@@ -1791,10 +2094,10 @@ void DX8Wrapper::Draw_Sorting_IB_VB(
 
 void DX8Wrapper::Draw(
 	unsigned primitive_type,
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	DX8_THREAD_ASSERT();
 	SNAPSHOT_SAY(("DX8 - draw\n"));
@@ -1927,10 +2230,10 @@ void DX8Wrapper::Draw(
 
 void DX8Wrapper::Draw_Triangles(
 	unsigned buffer_type,
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	if (buffer_type==BUFFER_TYPE_SORTING || buffer_type==BUFFER_TYPE_DYNAMIC_SORTING) {
 		SortingRendererClass::Insert_Triangles(start_index,polygon_count,min_vertex_index,vertex_count);
@@ -1947,10 +2250,10 @@ void DX8Wrapper::Draw_Triangles(
 // ----------------------------------------------------------------------------
 
 void DX8Wrapper::Draw_Triangles(
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	Draw(D3DPT_TRIANGLELIST,start_index,polygon_count,min_vertex_index,vertex_count);
 }
@@ -1962,10 +2265,10 @@ void DX8Wrapper::Draw_Triangles(
 // ----------------------------------------------------------------------------
 
 void DX8Wrapper::Draw_Strip(
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	Draw(D3DPT_TRIANGLESTRIP,start_index,polygon_count,min_vertex_index,vertex_count);
 }
@@ -2083,7 +2386,7 @@ void DX8Wrapper::Apply_Render_State_Changes()
 	render_state_changed&=((unsigned)WORLD_IDENTITY|(unsigned)VIEW_IDENTITY);
 }
 
-IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
+RhiTexture * DX8Wrapper::_Create_DX8_Texture(
 	unsigned int width,
 	unsigned int height,
 	WW3DFormat format,
@@ -2093,7 +2396,7 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
-	IDirect3DTexture9 *texture = nullptr;
+	RhiTexture *texture = nullptr;
 
 	// Paletted textures not supported!
 	WWASSERT(format!=WW3D_FORMAT_P8);
@@ -2104,8 +2407,7 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 	// Render target may return NOTAVAILABLE, in
 	// which case we return nullptr.
 	if (rendertarget) {
-		HRESULT ret=D3DXCreateTexture(
-			DX8Wrapper::_Get_D3D_Device8(),
+		HRESULT ret=DX8Wrapper::_Get_D3D_Device8()->CreateTextureChecked(
 			width,
 			height,
 			mip_level_count,
@@ -2128,8 +2430,7 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 			// Invalidate the mesh cache
 			WW3D::_Invalidate_Mesh_Cache();
 
-			ret=D3DXCreateTexture(
-				DX8Wrapper::_Get_D3D_Device8(),
+			ret=DX8Wrapper::_Get_D3D_Device8()->CreateTextureChecked(
 				width,
 				height,
 				mip_level_count,
@@ -2159,8 +2460,7 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 	// We should never run out of video memory when allocating a non-rendertarget texture.
 	// However, it seems to happen sometimes when there are a lot of textures in memory and so
 	// if it happens we'll release assets and try again (anything is better than crashing).
-	unsigned ret=D3DXCreateTexture(
-		DX8Wrapper::_Get_D3D_Device8(),
+	unsigned ret=DX8Wrapper::_Get_D3D_Device8()->CreateTextureChecked(
 		width,
 		height,
 		mip_level_count,
@@ -2178,8 +2478,7 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 		// Invalidate the mesh cache
 		WW3D::_Invalidate_Mesh_Cache();
 
-		ret=D3DXCreateTexture(
-			DX8Wrapper::_Get_D3D_Device8(),
+		ret=DX8Wrapper::_Get_D3D_Device8()->CreateTextureChecked(
 			width,
 			height,
 			mip_level_count,
@@ -2202,34 +2501,20 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 	return texture;
 }
 
-IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
+RhiTexture * DX8Wrapper::_Create_DX8_Texture(
 	const char *filename,
 	TextureClass::MipCountType mip_level_count)
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
-	IDirect3DTexture9 *texture = nullptr;
+	RhiTexture *texture = nullptr;
 
 	// NOTE: If the original image format is not supported as a texture format, it will
 	// automatically be converted to an appropriate format.
 	// NOTE: It is possible to get the size and format of the original image file from this
 	// function as well, so if we later want to second-guess D3DX's format conversion decisions
 	// we can do so after this function is called..
-	unsigned result = D3DXCreateTextureFromFileExA(
-		_Get_D3D_Device8(),
-		filename,
-		D3DX_DEFAULT,
-		D3DX_DEFAULT,
-		mip_level_count,//create_mipmaps ? 0 : 1,
-		0,
-		D3DFMT_UNKNOWN,
-		D3DPOOL_MANAGED,
-		D3DX_FILTER_BOX,
-		D3DX_FILTER_BOX,
-		0,
-		nullptr,
-		nullptr,
-		&texture);
+	unsigned result = _Get_D3D_Device8()->CreateTextureFromFile(filename, mip_level_count, &texture);
 
 	if (result != D3D_OK) {
 		return MissingTexture::_Get_Missing_Texture();
@@ -2245,13 +2530,13 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 	return texture;
 }
 
-IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
-	IDirect3DSurface9 *surface,
+RhiTexture * DX8Wrapper::_Create_DX8_Texture(
+	RhiSurface *surface,
 	TextureClass::MipCountType mip_level_count)
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
-	IDirect3DTexture9 *texture = nullptr;
+	RhiTexture *texture = nullptr;
 
 	D3DSURFACE_DESC surface_desc;
 	memset(&surface_desc, 0, sizeof(D3DSURFACE_DESC));
@@ -2263,26 +2548,26 @@ IDirect3DTexture9 * DX8Wrapper::_Create_DX8_Texture(
 	texture = _Create_DX8_Texture(surface_desc.Width, surface_desc.Height, format, mip_level_count);
 
 	// Copy the surface to the texture
-	IDirect3DSurface9 *tex_surface = nullptr;
+	RhiSurface *tex_surface = nullptr;
 	texture->GetSurfaceLevel(0, &tex_surface);
-	DX8_ErrorCode(D3DXLoadSurfaceFromSurface(tex_surface, nullptr, nullptr, surface, nullptr, nullptr, D3DX_FILTER_BOX, 0));
+	DX8_ErrorCode(_Get_D3D_Device8()->LoadSurfaceFromSurface(tex_surface, nullptr, surface, nullptr, RHI_FILTER_BOX, 0));
 	tex_surface->Release();
 
 	// Create mipmaps if needed
 	if (mip_level_count!=TextureClass::MIP_LEVELS_1) {
-		DX8_ErrorCode(D3DXFilterTexture(texture, nullptr, 0, D3DX_FILTER_BOX));
+		DX8_ErrorCode(_Get_D3D_Device8()->FilterTexture(texture, 0, RHI_FILTER_BOX));
 	}
 
 	return texture;
 
 }
 
-IDirect3DSurface9 * DX8Wrapper::_Create_DX8_Surface(unsigned int width, unsigned int height, D3DPOOL pool, WW3DFormat format)
+RhiSurface * DX8Wrapper::_Create_DX8_Surface(unsigned int width, unsigned int height, D3DPOOL pool, WW3DFormat format)
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
 
-	IDirect3DSurface9 *surface = nullptr;
+	RhiSurface *surface = nullptr;
 
 	// Paletted surfaces not supported!
 	WWASSERT(format!=WW3D_FORMAT_P8);
@@ -2292,7 +2577,7 @@ IDirect3DSurface9 * DX8Wrapper::_Create_DX8_Surface(unsigned int width, unsigned
 	return surface;
 }
 
-IDirect3DSurface9 * DX8Wrapper::_Create_DX8_Surface(const char *filename_)
+RhiSurface * DX8Wrapper::_Create_DX8_Surface(const char *filename_)
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
@@ -2306,7 +2591,7 @@ IDirect3DSurface9 * DX8Wrapper::_Create_DX8_Surface(const char *filename_)
 	// the file data and use D3DXLoadSurfaceFromFile. This is a horrible hack, but it saves us
 	// having to write file loaders. Will fix this when D3DX provides us with the right functions.
 	// Create a surface the size of the file image data
-	IDirect3DSurface9 *surface = nullptr;
+	RhiSurface *surface = nullptr;
 
 	{
 		file_auto_ptr myfile(_TheFileFactory,filename_);
@@ -2458,6 +2743,13 @@ void DX8Wrapper::Set_Light_Environment(LightEnvironmentClass* light_env)
 		for (;l<4;++l) {
 			Set_Light(l,nullptr);
 		}
+		if (D3DDevice) {
+			RhiLightSource sources[4];
+			for (l=0;l<light_count && l<4;++l) {
+				light_env->Get_Light_Source(l,sources[l]);
+			}
+			D3DDevice->SetLightSources(UINT(light_count < 4 ? light_count : 4),sources);
+		}
 	}
 /*	else {
 		for (int l=0;l<4;++l) {
@@ -2467,14 +2759,14 @@ void DX8Wrapper::Set_Light_Environment(LightEnvironmentClass* light_env)
 */
 }
 
-IDirect3DSurface9 * DX8Wrapper::_Get_DX8_Front_Buffer()
+RhiSurface * DX8Wrapper::_Get_DX8_Front_Buffer()
 {
 	DX8_THREAD_ASSERT();
 	D3DDISPLAYMODE mode;
 
 	DX8CALL(GetDisplayMode(0,&mode));
 
-	IDirect3DSurface9 * fb=nullptr;
+	RhiSurface * fb=nullptr;
 
 	DX8CALL(CreateOffscreenPlainSurface(mode.Width,mode.Height,D3DFMT_A8R8G8B8,D3DPOOL_SCRATCH,&fb,nullptr));
 
@@ -2486,7 +2778,7 @@ SurfaceClass * DX8Wrapper::_Get_DX8_Back_Buffer(unsigned int num)
 {
 	DX8_THREAD_ASSERT();
 
-	IDirect3DSurface9 * bb;
+	RhiSurface * bb;
 	SurfaceClass *surf=nullptr;
 	DX8CALL(GetBackBuffer(0,num,D3DBACKBUFFER_TYPE_MONO,&bb));
 	if (bb)
@@ -2558,7 +2850,7 @@ void
 DX8Wrapper::Set_Render_Target (TextureClass * texture)
 {
 	WWASSERT(texture != nullptr);
-	IDirect3DSurface9 * d3d_surf = texture->Get_D3D_Surface_Level();
+	RhiSurface * d3d_surf = texture->Get_D3D_Surface_Level();
 	WWASSERT(d3d_surf != nullptr);
 	Set_Render_Target(d3d_surf);
 	d3d_surf->Release();
@@ -2567,7 +2859,7 @@ DX8Wrapper::Set_Render_Target (TextureClass * texture)
 }
 
 void
-DX8Wrapper::Set_Render_Target(IDirect3DSwapChain9 *swap_chain)
+DX8Wrapper::Set_Render_Target(RhiSwapChain *swap_chain)
 {
 	DX8_THREAD_ASSERT();
 	WWASSERT (swap_chain != nullptr);
@@ -2575,7 +2867,7 @@ DX8Wrapper::Set_Render_Target(IDirect3DSwapChain9 *swap_chain)
 	//
 	//	Get the back buffer for the swap chain
 	//
-	LPDIRECT3DSURFACE9 render_target = nullptr;
+	RhiSurface * render_target = nullptr;
 	swap_chain->GetBackBuffer (0, D3DBACKBUFFER_TYPE_MONO, &render_target);
 
 	//
@@ -2597,7 +2889,7 @@ DX8Wrapper::Set_Render_Target(IDirect3DSwapChain9 *swap_chain)
 }
 
 void
-DX8Wrapper::Set_Render_Target(IDirect3DSurface9 *render_target, bool use_default_depth_buffer)
+DX8Wrapper::Set_Render_Target(RhiSurface *render_target, bool use_default_depth_buffer)
 {
 	DX8_THREAD_ASSERT();
 	DX8_Assert();
@@ -2640,7 +2932,7 @@ DX8Wrapper::Set_Render_Target(IDirect3DSurface9 *render_target, bool use_default
 		//	We'll need the depth buffer later...
 		//
 		if (DefaultDepthBuffer == nullptr) {
-//		IDirect3DSurface9 *depth_buffer = nullptr;
+//		RhiSurface *depth_buffer = nullptr;
 			DX8CALL(GetDepthStencilSurface (&DefaultDepthBuffer));
 		}
 
@@ -2693,7 +2985,7 @@ DX8Wrapper::Set_Render_Target(IDirect3DSurface9 *render_target, bool use_default
 }
 
 
-IDirect3DSwapChain9 *
+RhiSwapChain *
 DX8Wrapper::Create_Additional_Swap_Chain (HWND render_window)
 {
 	DX8_Assert();
@@ -2717,7 +3009,7 @@ DX8Wrapper::Create_Additional_Swap_Chain (HWND render_window)
 	//
 	//	Create the swap chain
 	//
-	IDirect3DSwapChain9 *swap_chain = nullptr;
+	RhiSwapChain *swap_chain = nullptr;
 	DX8CALL(CreateAdditionalSwapChain(&params, &swap_chain));
 	return swap_chain;
 }

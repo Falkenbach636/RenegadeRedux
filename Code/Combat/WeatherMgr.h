@@ -143,6 +143,7 @@ class WeatherSystemClass : public RenderObjClass
 		void Get_Obj_Space_Bounding_Box (AABoxClass &box) const override;
 
 		virtual bool Update (WindClass *wind, const Vector3 &cameraposition);
+		virtual void Render_Splashes (RenderInfoClass &/* rinfo */) {}
 
 	protected:
 
@@ -245,6 +246,7 @@ class RainSystemClass : public WeatherSystemClass
 		virtual ~RainSystemClass();
 
 		bool Update (WindClass *wind, const Vector3 &cameraposition) override;
+		void Render_Splashes (RenderInfoClass &rinfo) override;
 
 	protected:
 

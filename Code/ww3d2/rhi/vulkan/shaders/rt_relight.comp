@@ -1,0 +1,360 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Ray traced lighting of the prelit level geometry (OPENW3D_RT_RELIGHT, --rt-relight). The level's
+// light is baked into its vertex colours: colour = texture x vertex colour. Here the light at each such
+// pixel is recomputed in the units the engine lights its dynamic objects with (W3D lights: diffuse x
+// linear fall-off x spot cone x N.L; the sun's diffuse x N.L; an ambient-like term), now with ray traced
+// visibility:
+//   - the sun: one ray to the sun disc, every caster counts;
+//   - the level's lights (rt_lights, light grid): one light picked in proportion to what it sends here,
+//     one shadow ray to it, weighted by 1 / its probability;
+//   - one bounce: cosine-weighted rays; a hit's outgoing light is the frame's colour where it is visible
+//     on screen, else texture x vertex colour (prelit) or texture x (ambient + sun) (dynamic); a miss is
+//     the sky (the engine's global ambient).
+// Output:
+//   result          rgb = new light, a = view distance (-1: pixel not relit)
+//   baked (extra)   rgb = baked light (interpolated vertex colour), a = surface detail factor
+// Surface detail (generated material map): the texture's luminance as a height map gives a bumped normal
+// (central differences at the pixel's mip level, tangents from the triangle's UVs). The factor is the
+// unshadowed direct light (sun + the cell's lights) with the bumped normal over that with the smooth one,
+// ambient included, per pixel after the denoiser (which would blur it). BUMP = 0: off.
+// rt_relight_apply rescales the pixel by new / baked.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int SAMPLES = 4;
+layout(constant_id = 1) const float RANGE = 30.0;
+layout(constant_id = 2) const float SUN_ANGLE = 0.02;
+layout(constant_id = 3) const float BUMP = 8.0;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D relief;		// rock (rock.glsl): rgb normal, a = 2 + sunlit; else a < 1.5
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D baked_out;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid
+	vec4 params;		// x = strength, y = debug view, z = global ambient (D3DCOLOR bits)
+} pc;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+vec2 random2(ivec2 p, uint i)
+{
+	uint h = hash(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ hash(uint(pc.eye.w) * 97u + i));
+	return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+void basis(vec3 n, out vec3 t, out vec3 b)
+{
+	t = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0, 0, 1)) : cross(n, vec3(1, 0, 0)));
+	b = cross(n, t);
+}
+
+vec3 world_normal(mat4x3 to_world, vec3 object_normal)
+{
+	return normalize(transpose(inverse(mat3(to_world))) * object_normal);
+}
+
+bool blocked(vec3 origin, vec3 direction, float range)
+{
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, RT_CASTS, origin, 0.02, direction, range);
+	RT_PROCEED(q)
+	return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// What light i sends to a surface at 'world' with normal 'n', per colour channel (no visibility).
+vec3 light_color(int i, vec3 world, vec3 n)
+{
+	RtLight light = rt_lights[i];
+	vec3 to_light = light.position.xyz - world;
+	float d = length(to_light);
+	if (d >= light.color.w || d < 1e-3) {
+		return vec3(0.0);
+	}
+	vec3 l = to_light / d;
+	float atten = clamp((light.color.w - d) / max(light.color.w - light.position.w, 1e-3), 0.0, 1.0);
+	if (light.spot.w > -1.5) {
+		atten *= clamp((dot(light.spot.xyz, -l) - light.spot.w) / max(1.0 - light.spot.w, 1e-3), 0.0, 1.0);
+	}
+	return light.color.rgb * atten * max(dot(n, l), 0.0);
+}
+
+float luma(vec3 c)
+{
+	return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+// Unshadowed direct light (luminance) at 'world' for normal n: the sun and every light of the cell.
+float direct_light(vec3 world, vec3 n, uint first, uint last)
+{
+	float d = pc.sun.w > 0.5 ? luma(rt_sun_color.rgb) * max(dot(n, pc.sun.xyz), 0.0) : 0.0;
+	for (uint e = first; e < last; ++e) {
+		d += luma(light_color(int(rt_light_grid[e]), world, n));
+	}
+	return d;
+}
+
+// The texture's luminance as a height map: the normal bent by its gradient (see the header).
+vec3 bumped_normal(RtMaterial m, uvec3 tri, vec3 w, mat4x3 to_world, vec3 n, vec3 world, float depth, vec2 p)
+{
+	RtUvRef uvs = RtUvRef(m.uvs);
+	vec2 uv0 = uvs.v[tri.x], uv1 = uvs.v[tri.y], uv2 = uvs.v[tri.z];
+	vec3 p0 = to_world * vec4(rt_position(m, tri.x), 1.0);
+	vec3 e1 = to_world * vec4(rt_position(m, tri.y), 1.0) - p0;
+	vec3 e2 = to_world * vec4(rt_position(m, tri.z), 1.0) - p0;
+	vec2 d1 = uv1 - uv0, d2 = uv2 - uv0;
+	float det = d1.x * d2.y - d2.x * d1.y;
+	if (abs(det) < 1e-10) {
+		return n;
+	}
+	vec3 dp_du = (e1 * d2.y - e2 * d1.y) / det;
+	vec3 dp_dv = (e2 * d1.x - e1 * d2.x) / det;
+	float lu = length(dp_du), lv = length(dp_dv);
+	if (lu < 1e-6 || lv < 1e-6) {
+		return n;
+	}
+	// Mip level: texels under one screen pixel.
+	ivec2 size = textureSize(rt_textures[nonuniformEXT(m.texture)], 0);
+	float footprint = length(world_at(p + vec2(1.0, 0.0), depth) - world);
+	float texels = footprint * max(float(size.x) / lu, float(size.y) / lv);
+	float lod = log2(max(texels, 1.0));
+	vec2 uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;
+	vec2 step_uv = exp2(lod) / vec2(size);
+	float hu = luma(textureLod(rt_textures[nonuniformEXT(m.texture)], uv + vec2(step_uv.x, 0.0), lod).rgb) -
+		luma(textureLod(rt_textures[nonuniformEXT(m.texture)], uv - vec2(step_uv.x, 0.0), lod).rgb);
+	float hv = luma(textureLod(rt_textures[nonuniformEXT(m.texture)], uv + vec2(0.0, step_uv.y), lod).rgb) -
+		luma(textureLod(rt_textures[nonuniformEXT(m.texture)], uv - vec2(0.0, step_uv.y), lod).rgb);
+	vec3 t = dp_du / lu, b = dp_dv / lv;
+	t = normalize(t - n * dot(n, t));
+	b = normalize(b - n * dot(n, b));
+	return normalize(n - BUMP * m.bump_scale * 0.5 * (hu * t + hv * b));
+}
+
+// The surface detail of rock: its relief's normal comes from the draw. 'sun' is how much of the sun gets here.
+float rock_detail(vec4 rock, vec3 world, vec3 n, float sun, float ambient, uint first, uint last)
+{
+	float sunlight = pc.sun.w > 0.5 ? luma(rt_sun_color.rgb) : 0.0;
+	float n_sun = sunlight * max(dot(n, pc.sun.xyz), 0.0), r_sun = sunlight * max(dot(rock.xyz, pc.sun.xyz), 0.0);
+	float smooth_light = max(direct_light(world, n, first, last) - n_sun, 0.0) + n_sun * sun + ambient;
+	float rough_light = max(direct_light(world, rock.xyz, first, last) - r_sun, 0.0) + r_sun * sun * clamp(rock.w - 2.0, 0.0, 1.0) + ambient;
+	float f = clamp(rough_light / max(smooth_light, 1e-3), 0.35, 1.4);
+	return isnan(f) ? 1.0 : f;
+}
+
+void none(ivec2 p)
+{
+	imageStore(result, p, vec4(0.0, 0.0, 0.0, -1.0));
+	imageStore(baked_out, p, vec4(0.0));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0 || rt_leaf(p) > 0.0) {
+		none(p);
+		return;
+	}
+	vec3 world = world_at(vec2(p), depth);
+	bool grass = rt_grass_to_ground(p, world);
+	float distance = length(world - pc.eye.xyz);
+	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+
+	// Primary ray: a prelit receiver?
+	rayQueryEXT query;
+	RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
+	RT_PROCEED(query)
+	if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+		none(p);
+		return;
+	}
+	float t_primary = grass ? distance : rayQueryGetIntersectionTEXT(query, true);
+	int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+	if (abs(t_primary - distance) > distance * 0.02 + 0.05 || material_index < 0) {
+		none(p);
+		return;
+	}
+	RtMaterial m = rt_materials[material_index];
+	if ((m.flags & RT_MATERIAL_RELIGHT) == 0u || (m.flags & RT_MATERIAL_COLOR) == 0u) {
+		none(p);
+		return;
+	}
+	uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+	vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
+	mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+	vec3 geometric = world_normal(to_world, rt_object_normal(m, tri));
+	if (dot(geometric, view_dir) > 0.0) {
+		geometric = -geometric;
+	}
+	vec3 normal = geometric;
+	if ((m.flags & RT_MATERIAL_NORMAL) != 0u) {
+		vec3 n = rt_vertex_normal(m, tri, w);
+		if (dot(n, n) > 1e-8) {
+			normal = world_normal(to_world, n);
+			if (dot(normal, geometric) < 0.0) {
+				normal = -normal;
+			}
+		}
+	}
+	vec3 baked = rt_color(m, tri, w).rgb;
+	vec3 hit_point = pc.eye.xyz + view_dir * t_primary;
+	vec3 origin = hit_point + geometric * (0.02 + distance * 0.001);
+	vec3 sky = unpackUnorm4x8(floatBitsToUint(pc.params.z)).zyx;
+	uint first, last;
+	rt_light_cell(hit_point, first, last);
+	vec4 rock = textureSize(relief, 0).x > 1 && !grass ? texelFetch(relief, p, 0) : vec4(0.0);
+	bool is_rock = rock.w > 1.5;
+	float detail = 1.0;
+	if (is_rock) {
+		detail = rock_detail(rock, hit_point, normal, smoothstep(0.25, 0.75, luma(baked)), luma(sky) + 0.05, first, last);
+	} else if (BUMP > 0.0 && m.bump_scale > 0.0 && !grass && (m.flags & RT_MATERIAL_UV) != 0u) {
+		vec3 bumped = bumped_normal(m, tri, w, to_world, normal, world, depth, vec2(p));
+		float ambient = luma(sky) + 0.05;
+		detail = clamp((direct_light(hit_point, bumped, first, last) + ambient) / (direct_light(hit_point, normal, first, last) + ambient), 0.5, 1.5);
+	}
+
+	// Surface detail only (relighting off, bump maps on): no rays.
+	if (pc.params.x <= 0.0) {
+		imageStore(result, p, vec4(baked, distance));
+		imageStore(baked_out, p, vec4(baked, detail));
+		return;
+	}
+
+	// Sun.
+	vec3 light = vec3(0.0);
+	float facing = dot(normal, pc.sun.xyz), sun_here = 0.0;
+	if (pc.sun.w > 0.5 && facing > 0.0 && dot(geometric, pc.sun.xyz) > -0.05) {
+		vec3 t, b;
+		basis(pc.sun.xyz, t, b);
+		vec2 r = random2(p, 1u);
+		float radius = sqrt(r.x) * SUN_ANGLE;
+		float angle = r.y * 6.2831853;
+		vec3 direction = normalize(pc.sun.xyz + (t * cos(angle) + b * sin(angle)) * radius);
+		if (!blocked(origin, direction, 10000.0)) {
+			light += rt_sun_color.rgb * facing;
+			sun_here = 1.0;
+		}
+	}
+
+	// Level lights: one picked in proportion to its (luminance) contribution, one shadow ray.
+	float total = 0.0;
+	int chosen = -1;
+	vec3 chosen_color = vec3(0.0);
+	float chosen_weight = 0.0;
+	for (uint e = first; e < last; ++e) {
+		int i = int(rt_light_grid[e]);
+		vec3 c = light_color(i, hit_point, normal);
+		float wl = dot(c, vec3(0.299, 0.587, 0.114));
+		if (wl <= 0.0) {
+			continue;
+		}
+		total += wl;
+		if (random2(p, 300u + e).x * total < wl) {
+			chosen = i;
+			chosen_color = c;
+			chosen_weight = wl;
+		}
+	}
+	if (chosen >= 0) {
+		vec3 to_light = rt_lights[chosen].position.xyz - origin;
+		float range = length(to_light) - 0.3;	// short of the lamp itself
+		if (range <= 0.05 || !blocked(origin, to_light / (range + 0.3), range)) {
+			light += chosen_color * (total / chosen_weight);
+		}
+	}
+
+	// One bounce (and the sky).
+	mat4 vp = inverse(pc.inverse_vp);
+	vec3 t_axis, b_axis;
+	basis(normal, t_axis, b_axis);
+	vec3 radiance = vec3(0.0);
+	for (int i = 0; i < SAMPLES; ++i) {
+		vec2 r = random2(p, uint(128 + i));
+		float s = sqrt(r.x);
+		float angle = r.y * 6.2831853;
+		vec3 direction = normalize(t_axis * (s * cos(angle)) + b_axis * (s * sin(angle)) + normal * sqrt(max(1.0 - r.x, 0.0)));
+		if (dot(direction, geometric) < 0.01) {
+			direction = normalize(direction + geometric * (0.01 - dot(direction, geometric)));
+		}
+		rayQueryEXT ray;
+		rayQueryInitializeEXT(ray, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_CASTS, origin, 0.01, direction, RANGE);
+		RT_PROCEED(ray)
+		if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+			radiance += sky;
+			continue;
+		}
+		float t = rayQueryGetIntersectionTEXT(ray, true);
+		vec3 hit = origin + direction * t;
+		vec4 clip = vp * vec4(hit, 1.0);
+		if (clip.w > 1e-5) {
+			vec2 ndc = clip.xy / clip.w;
+			vec2 s_pos = vec2((ndc.x + 1.0) * 0.5 * pc.render.x + pc.render.z, (1.0 - ndc.y) * 0.5 * pc.render.y + pc.render.w);
+			if (s_pos.x >= 0.0 && s_pos.y >= 0.0 && s_pos.x < pc.render.x && s_pos.y < pc.render.y) {
+				ivec2 q = ivec2(s_pos);
+				float d = texelFetch(scene_depth, q, 0).r;
+				if (d < 1.0 && length(world_at(vec2(q), d) - hit) <= length(hit - pc.eye.xyz) * 0.02 + 0.1) {
+					radiance += texelFetch(scene_color, q, 0).rgb;
+					continue;
+				}
+			}
+		}
+		int hit_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true));
+		if (hit_index < 0) {
+			radiance += sky * 0.5;
+			continue;
+		}
+		RtMaterial h = rt_materials[hit_index];
+		uvec3 htri = rt_triangle(h, rayQueryGetIntersectionPrimitiveIndexEXT(ray, true));
+		vec3 hw = rt_weights(rayQueryGetIntersectionBarycentricsEXT(ray, true));
+		float lod = log2(max(t * 100.0 / pc.render.y, 1.0)) + 1.0;
+		vec3 albedo = ((h.flags & RT_MATERIAL_UV) != 0u ?
+			textureLod(rt_textures[nonuniformEXT(h.texture)], rt_uv(h, htri, hw), lod) :
+			textureLod(rt_textures[nonuniformEXT(h.texture)], vec2(0.5), 16.0)).rgb;
+		vec3 hit_color = (h.flags & RT_MATERIAL_COLOR) != 0u ? rt_color(h, htri, hw).rgb : vec3(1.0);
+		if ((h.flags & RT_MATERIAL_DYNAMIC) == 0u) {
+			radiance += albedo * hit_color;
+		} else {
+			vec3 hn = world_normal(rayQueryGetIntersectionObjectToWorldEXT(ray, true), rt_object_normal(h, htri));
+			if (dot(hn, direction) > 0.0) {
+				hn = -hn;
+			}
+			float sun = pc.sun.w > 0.5 ? max(dot(hn, pc.sun.xyz), 0.0) : 0.0;
+			radiance += albedo * (sky + rt_sun_color.rgb * sun);
+		}
+	}
+	light += radiance / float(SAMPLES);
+	if (is_rock) {
+		detail = rock_detail(rock, hit_point, normal, sun_here, luma(sky) * 0.6 + 0.05, first, last);
+	}
+	imageStore(result, p, vec4(light, distance));
+	imageStore(baked_out, p, vec4(baked, detail));
+}

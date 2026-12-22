@@ -42,6 +42,10 @@
 //
 // Various options that the player chooses
 //
+// Upscaler value an older config may hold for DLAA (now DLSS at a 100% render scale); 0-3 are the
+// RhiUpscaler values.
+const int UPSCALER_OPTION_DLAA = 4;
+
 class cUserOptions
 {
 	public:
@@ -86,6 +90,41 @@ class cUserOptions
 		static cRegistryInt PreferredLanNic;
 
 		static cRegistryInt NetUpdateRate;
+		// Video options tab: world upscaler (RhiUpscaler, or UPSCALER_OPTION_DLAA) and render scale in
+		// percent; applied at start-up.
+		static cRegistryInt Upscaler;
+		static cRegistryInt RenderScalePercent;
+		// Video options tab: ray traced sun shadows and ambient occlusion (Vulkan); applied at start-up.
+		static cRegistryInt RayTracedShadows;
+		static cRegistryInt RayTracedAO;
+		static cRegistryInt RayTracedReflections;
+		static cRegistryInt RayTracedGI;
+		static cRegistryInt RayTracedRelight;
+		static cRegistryInt BumpMaps;
+		static cRegistryInt SmoothSilhouettes;
+		static cRegistryInt SoftParticles;
+		static cRegistryInt VolumetricFog;
+		static cRegistryInt VolumetricSmoke;
+		static cRegistryInt DynamicLights;
+		static cRegistryInt Hdr;
+		static cRegistryInt EmissiveLights;
+		static cRegistryInt Water;
+		static cRegistryInt Grass;
+		static cRegistryInt FieldOfView;
+		static cRegistryInt HudScale;
+		static cRegistryInt MaxFps;
+		static cRegistryInt LitDecals;
+		static cRegistryInt Reflex;
+		static cRegistryInt RawMouse;
+		static cRegistryInt LockMouse;		// OpenW3D: lock mouse to window in menus (1 = original)
+		static cRegistryInt HeadphoneAudio;
+		static cRegistryInt Reverb;
+		static cRegistryInt Debris;
+		static cRegistryInt DrawDistance;
+		static cRegistryInt MaxLodDetail;
+		static cRegistryInt MotionBlur;
+		static cRegistryInt DepthOfField;
+		static cRegistryInt HDTexturesOption;
 		static cRegistryFloat ClientHintFactor;
 		static cRegistryFloat MaxFacingPenalty;
 		static cRegistryFloat IrrelevancePenalty;

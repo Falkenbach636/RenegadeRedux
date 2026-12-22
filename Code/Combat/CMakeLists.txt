@@ -49,6 +49,10 @@ set(COMBAT_SRC
     encyclopediamgr.cpp
     evasettings.cpp
     explosion.cpp
+    debrismgr.cpp
+    transientlights.cpp
+    skyweather.cpp
+    blasteffects.cpp
     ffactorylist.cpp
     gameobjmanager.cpp
     gameobjobserver.cpp
@@ -176,6 +180,7 @@ set(COMBAT_SRC
     encyclopediamgr.h
     evasettings.h
     explosion.h
+    debrismgr.h
     ffactorylist.h
     gameobjmanager.h
     gameobjobserver.h

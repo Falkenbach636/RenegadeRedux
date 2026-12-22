@@ -26,9 +26,14 @@
 #include "realcrc.h"
 #include "wwfile.h"
 
+#include <algorithm>
 #include <cstring>
+#include <cstdio>
 
 #define LOAD_ALC_PROC(N) N = reinterpret_cast<decltype(N)>(alcGetProcAddress(m_alcDevice, #N))
+
+// Duration of the cross-fade between reverb environments (and of the fade-in when enabled).
+static constexpr float REVERB_FADE_SECONDS = 0.5F;
 
 // Debug callback for OpenAL errors
 static void AL_APIENTRY Debug_Callback(ALenum /* source */, ALenum /* type */, ALuint /* id */,
@@ -63,7 +68,29 @@ OpenALAudioClass::OpenALAudioClass(bool lite)
 		m_alcDevice(nullptr),
 		m_alcContext(nullptr),
 		m_SpeakerType(W3D_3D_2_SPEAKER),
-		m_CurrentCacheSize(0)
+		m_CurrentCacheSize(0),
+		m_alGenEffects(nullptr),
+		m_alDeleteEffects(nullptr),
+		m_alEffecti(nullptr),
+		m_alEffectf(nullptr),
+		m_alEffectfv(nullptr),
+		m_alGenAuxiliaryEffectSlots(nullptr),
+		m_alDeleteAuxiliaryEffectSlots(nullptr),
+		m_alAuxiliaryEffectSloti(nullptr),
+		m_alAuxiliaryEffectSlotf(nullptr),
+		m_ReverbEffect(0),
+		m_ReverbSlot(0),
+		m_ReverbCreated(false),
+		m_ReverbFailed(false),
+		m_ReverbIsEAX(false),
+		m_ReverbConnected(false),
+		m_ReverbTarget(REVERB_ENV_OUTDOOR),
+		m_ReverbFrom(Get_Reverb_Preset(REVERB_ENV_OUTDOOR)),
+		m_ReverbCurrent(Get_Reverb_Preset(REVERB_ENV_OUTDOOR)),
+		m_ReverbFadeElapsed(0.0F),
+		m_ReverbFadeTime(0.0F),
+		m_ReverbGainFrom(0.0F),
+		m_ReverbGainCurrent(0.0F)
 {
 	_theInstance = this;
 }
@@ -164,19 +191,8 @@ WWAudioClass::DRIVER_TYPE_2D OpenALAudioClass::Open_2D_Device(bool stereo, int b
 		return DRIVER2D_ERROR;
 	}
 	
-	ALCint attributes[6];
-	int attr_index = 0;
-	attributes[attr_index++] = ALC_FREQUENCY;
-	attributes[attr_index++] = m_PlaybackRate;
-
-#ifdef ALC_SOFT_HRTF
-	if (alcIsExtensionPresent(m_alcDevice, "ALC_SOFT_HRTF")) {
-		attributes[attr_index++] = ALC_HRTF_SOFT;
-		attributes[attr_index++] = (m_SpeakerType == W3D_3D_HEADPHONE) ? ALC_TRUE : ALC_FALSE;
-	}
-#endif
-
-	attributes[attr_index] = 0;
+	ALCint attributes[8];
+	Build_Context_Attributes(attributes, 8);
 	m_alcContext = alcCreateContext(m_alcDevice, attributes);
 
 	if (m_alcContext == nullptr) {
@@ -203,7 +219,16 @@ WWAudioClass::DRIVER_TYPE_2D OpenALAudioClass::Open_2D_Device(bool stereo, int b
 			WWDEBUG_SAY(("Failed to set OpenAL distance model.\n"));
 		}
 
+		// Only report HRTF when it was asked for in some way (speaker type or headphone mode).
+		if (Get_Headphone_Mode_Setting() >= 0 || m_SpeakerType == W3D_3D_HEADPHONE) {
+			Log_HRTF_Status();
+		}
+
 		Allocate_Handles();
+
+		// Optional environmental reverb (does nothing unless enabled).
+		Update_Reverb_State();
+
 		ReAssign_Handles();
 	} else {
 		Close_2D_Device();
@@ -220,6 +245,10 @@ void OpenALAudioClass::Close_2D_Device()
 	//
 	Remove_Handles();
 	Release_Handles();
+
+	// EFX objects belong to the context, free them before it goes away.
+	Destroy_Reverb();
+	m_ReverbFailed = false;
 
 	alcMakeContextCurrent(nullptr);
 
@@ -573,6 +602,14 @@ SoundBufferClass *OpenALAudioClass::Get_Sound_Buffer (const char *filename, bool
 	}
 
 	const int file_size = file->Size();
+	// OPENW3D_AUDIO_LOG=1: _audio.log lists each sound file the first time it loads, and where it came from.
+	static const bool log_files = getenv("OPENW3D_AUDIO_LOG") != nullptr;
+	if (log_files && Find_Cached_Buffer(filename) == nullptr) {
+		if (FILE *log = fopen("_audio.log", "a")) {
+			fprintf(log, "%s -> %s (%d bytes)\n", filename, file->File_Name(), file_size);
+			fclose(log);
+		}
+	}
 	_TheFileFactory->Return_File(file);
 
 	const int max_size = is_3d ? DEF_MAX_3D_BUFFER_SIZE * 2 : DEF_MAX_2D_BUFFER_SIZE;
@@ -647,4 +684,451 @@ bool OpenALAudioClass::Cache_Buffer(SoundBufferClass *buffer, const char *string
 	}
 
 	return retval;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//	Optional spatial enhancements: HRTF headphone mode and EFX environmental reverb.
+//	Both are off by default; with neither enabled no EFX object is created and the
+//	context attributes are identical to the original speaker-type based behaviour.
+////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool OpenALAudioClass::Is_HRTF_Requested() const
+{
+	const int setting = Get_Headphone_Mode_Setting();
+	if (setting >= 0) {
+		return setting == 1;
+	}
+
+	// Legacy behaviour: the "headphone" speaker type requests HRTF.
+	return m_SpeakerType == W3D_3D_HEADPHONE;
+}
+
+int OpenALAudioClass::Build_Context_Attributes(ALCint *attributes, [[maybe_unused]] int max_count) const
+{
+	WWASSERT(max_count >= 5);
+
+	int attr_index = 0;
+	attributes[attr_index++] = ALC_FREQUENCY;
+	attributes[attr_index++] = m_PlaybackRate;
+
+#ifdef ALC_SOFT_HRTF
+	if (m_alcDevice != nullptr && alcIsExtensionPresent(m_alcDevice, "ALC_SOFT_HRTF")) {
+		attributes[attr_index++] = ALC_HRTF_SOFT;
+		attributes[attr_index++] = Is_HRTF_Requested() ? ALC_TRUE : ALC_FALSE;
+	}
+#endif
+
+	attributes[attr_index] = 0;
+	return attr_index;
+}
+
+void OpenALAudioClass::Log_HRTF_Status() const
+{
+	if (m_alcDevice == nullptr) {
+		return;
+	}
+
+#ifdef ALC_SOFT_HRTF
+	if (!alcIsExtensionPresent(m_alcDevice, "ALC_SOFT_HRTF")) {
+		WWRELEASE_SAY(("OpenAL: HRTF %s, but ALC_SOFT_HRTF is not supported by this device.\n",
+			Is_HRTF_Requested() ? "requested" : "disabled"));
+		return;
+	}
+
+	ALCint status = ALC_HRTF_DISABLED_SOFT;
+	alcGetIntegerv(m_alcDevice, ALC_HRTF_STATUS_SOFT, 1, &status);
+
+	const char *status_name = "unknown";
+	switch (status) {
+		case ALC_HRTF_DISABLED_SOFT:				status_name = "disabled"; break;
+		case ALC_HRTF_ENABLED_SOFT:				status_name = "enabled"; break;
+		case ALC_HRTF_DENIED_SOFT:					status_name = "denied"; break;
+		case ALC_HRTF_REQUIRED_SOFT:				status_name = "required"; break;
+		case ALC_HRTF_HEADPHONES_DETECTED_SOFT:	status_name = "headphones detected"; break;
+		case ALC_HRTF_UNSUPPORTED_FORMAT_SOFT:	status_name = "unsupported format"; break;
+		default: break;
+	}
+
+	ALCint enabled = ALC_FALSE;
+	alcGetIntegerv(m_alcDevice, ALC_HRTF_SOFT, 1, &enabled);
+
+	const ALCchar *hrtf_name = nullptr;
+	if (enabled == ALC_TRUE) {
+		hrtf_name = alcGetString(m_alcDevice, ALC_HRTF_SPECIFIER_SOFT);
+	}
+
+	WWRELEASE_SAY(("OpenAL: HRTF %s, status: %s (%d)%s%s\n",
+		Is_HRTF_Requested() ? "requested" : "not requested",
+		status_name, static_cast<int>(status),
+		hrtf_name != nullptr ? ", using " : "",
+		hrtf_name != nullptr ? hrtf_name : ""));
+#endif
+}
+
+void OpenALAudioClass::On_Headphone_Mode_Changed()
+{
+	//
+	// If no device is open the new setting is simply used the next time one is.
+	//
+	if (m_alcDevice == nullptr || m_alcContext == nullptr) {
+		return;
+	}
+
+#ifdef ALC_SOFT_HRTF
+	if (!alcIsExtensionPresent(m_alcDevice, "ALC_SOFT_HRTF")) {
+		Log_HRTF_Status();
+		return;
+	}
+
+	LPALCRESETDEVICESOFT alcResetDeviceSOFT = reinterpret_cast<LPALCRESETDEVICESOFT>(alcGetProcAddress(m_alcDevice, "alcResetDeviceSOFT"));
+	if (alcResetDeviceSOFT == nullptr) {
+		WWRELEASE_SAY(("OpenAL: alcResetDeviceSOFT unavailable, headphone mode applies after the audio device is reopened.\n"));
+		return;
+	}
+
+	ALCint attributes[8];
+	Build_Context_Attributes(attributes, 8);
+	if (alcResetDeviceSOFT(m_alcDevice, attributes) != ALC_TRUE) {
+		WWRELEASE_SAY(("OpenAL: alcResetDeviceSOFT failed while changing headphone mode.\n"));
+	}
+
+	Log_HRTF_Status();
+#endif
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//	EFX reverb
+////////////////////////////////////////////////////////////////////////////////////////////////
+
+const EFXEAXREVERBPROPERTIES &OpenALAudioClass::Get_Reverb_Preset(REVERB_ENVIRONMENT env)
+{
+	static const EFXEAXREVERBPROPERTIES _outdoor = EFX_REVERB_PRESET_PLAIN;
+	static const EFXEAXREVERBPROPERTIES _indoor_small = EFX_REVERB_PRESET_FACTORY_SMALLROOM;
+	static const EFXEAXREVERBPROPERTIES _indoor_large = EFX_REVERB_PRESET_FACTORY_MEDIUMROOM;
+	static const EFXEAXREVERBPROPERTIES _tunnel = EFX_REVERB_PRESET_STONECORRIDOR;
+
+	switch (env) {
+		case REVERB_ENV_INDOOR_SMALL:	return _indoor_small;
+		case REVERB_ENV_INDOOR_LARGE:	return _indoor_large;
+		case REVERB_ENV_TUNNEL:			return _tunnel;
+		case REVERB_ENV_OUTDOOR:
+		default:								return _outdoor;
+	}
+}
+
+bool OpenALAudioClass::Load_EFX_Functions()
+{
+	if (m_alcDevice == nullptr || !alcIsExtensionPresent(m_alcDevice, "ALC_EXT_EFX")) {
+		return false;
+	}
+
+	m_alGenEffects = reinterpret_cast<LPALGENEFFECTS>(alGetProcAddress("alGenEffects"));
+	m_alDeleteEffects = reinterpret_cast<LPALDELETEEFFECTS>(alGetProcAddress("alDeleteEffects"));
+	m_alEffecti = reinterpret_cast<LPALEFFECTI>(alGetProcAddress("alEffecti"));
+	m_alEffectf = reinterpret_cast<LPALEFFECTF>(alGetProcAddress("alEffectf"));
+	m_alEffectfv = reinterpret_cast<LPALEFFECTFV>(alGetProcAddress("alEffectfv"));
+	m_alGenAuxiliaryEffectSlots = reinterpret_cast<LPALGENAUXILIARYEFFECTSLOTS>(alGetProcAddress("alGenAuxiliaryEffectSlots"));
+	m_alDeleteAuxiliaryEffectSlots = reinterpret_cast<LPALDELETEAUXILIARYEFFECTSLOTS>(alGetProcAddress("alDeleteAuxiliaryEffectSlots"));
+	m_alAuxiliaryEffectSloti = reinterpret_cast<LPALAUXILIARYEFFECTSLOTI>(alGetProcAddress("alAuxiliaryEffectSloti"));
+	m_alAuxiliaryEffectSlotf = reinterpret_cast<LPALAUXILIARYEFFECTSLOTF>(alGetProcAddress("alAuxiliaryEffectSlotf"));
+
+	return m_alGenEffects != nullptr && m_alDeleteEffects != nullptr && m_alEffecti != nullptr &&
+		m_alEffectf != nullptr && m_alEffectfv != nullptr && m_alGenAuxiliaryEffectSlots != nullptr &&
+		m_alDeleteAuxiliaryEffectSlots != nullptr && m_alAuxiliaryEffectSloti != nullptr &&
+		m_alAuxiliaryEffectSlotf != nullptr;
+}
+
+bool OpenALAudioClass::Create_Reverb()
+{
+	if (m_ReverbCreated) {
+		return true;
+	}
+
+	if (m_alcContext == nullptr || !Load_EFX_Functions()) {
+		WWRELEASE_SAY(("OpenAL: reverb requested but ALC_EXT_EFX is not available.\n"));
+		return false;
+	}
+
+	ALCint max_sends = 0;
+	alcGetIntegerv(m_alcDevice, ALC_MAX_AUXILIARY_SENDS, 1, &max_sends);
+	if (max_sends < 1) {
+		WWRELEASE_SAY(("OpenAL: reverb requested but the context has no auxiliary sends.\n"));
+		return false;
+	}
+
+	// Clear any stale error so the checks below are meaningful.
+	alGetError();
+
+	m_alGenEffects(1, &m_ReverbEffect);
+	if (alGetError() != AL_NO_ERROR) {
+		WWRELEASE_SAY(("OpenAL: failed to create reverb effect.\n"));
+		m_ReverbEffect = 0;
+		return false;
+	}
+
+	// Prefer EAX reverb, fall back to the standard reverb.
+	m_ReverbIsEAX = false;
+	if (alGetEnumValue("AL_EFFECT_EAXREVERB") != 0) {
+		m_alEffecti(m_ReverbEffect, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
+		m_ReverbIsEAX = (alGetError() == AL_NO_ERROR);
+	}
+
+	if (!m_ReverbIsEAX) {
+		m_alEffecti(m_ReverbEffect, AL_EFFECT_TYPE, AL_EFFECT_REVERB);
+		if (alGetError() != AL_NO_ERROR) {
+			WWRELEASE_SAY(("OpenAL: no reverb effect type is supported.\n"));
+			m_alDeleteEffects(1, &m_ReverbEffect);
+			m_ReverbEffect = 0;
+			alGetError();
+			return false;
+		}
+	}
+
+	m_alGenAuxiliaryEffectSlots(1, &m_ReverbSlot);
+	if (alGetError() != AL_NO_ERROR) {
+		WWRELEASE_SAY(("OpenAL: failed to create auxiliary effect slot.\n"));
+		m_alDeleteEffects(1, &m_ReverbEffect);
+		m_ReverbEffect = 0;
+		m_ReverbSlot = 0;
+		alGetError();
+		return false;
+	}
+
+	m_ReverbCreated = true;
+	m_ReverbConnected = false;
+
+	WWRELEASE_SAY(("OpenAL: environmental reverb ready (%s).\n", m_ReverbIsEAX ? "EAX reverb" : "standard reverb"));
+	return true;
+}
+
+void OpenALAudioClass::Destroy_Reverb()
+{
+	if (!m_ReverbCreated) {
+		return;
+	}
+
+	// Sources must stop referencing the slot before it can be deleted.
+	Connect_Reverb_Sends(false);
+
+	m_alAuxiliaryEffectSloti(m_ReverbSlot, AL_EFFECTSLOT_EFFECT, AL_EFFECT_NULL);
+	m_alDeleteAuxiliaryEffectSlots(1, &m_ReverbSlot);
+	m_alDeleteEffects(1, &m_ReverbEffect);
+	alGetError();
+
+	m_ReverbSlot = 0;
+	m_ReverbEffect = 0;
+	m_ReverbCreated = false;
+	m_ReverbConnected = false;
+	m_ReverbFadeTime = 0.0F;
+	m_ReverbFadeElapsed = 0.0F;
+	m_ReverbGainCurrent = 0.0F;
+}
+
+void OpenALAudioClass::Connect_Reverb_Sends(bool connect)
+{
+	if (!m_ReverbCreated) {
+		return;
+	}
+
+	//
+	// Only the 3D (positional) sources send to the reverb. 2D sources (UI, music,
+	// dialog, pseudo-3D) come from m_2DSampleHandles and are never touched.
+	//
+	const ALint slot = connect ? static_cast<ALint>(m_ReverbSlot) : static_cast<ALint>(AL_EFFECTSLOT_NULL);
+	for (int index = 0; index < m_3DSampleHandles.Count(); ++index) {
+		alSource3i(m_3DSampleHandles[index], AL_AUXILIARY_SEND_FILTER, slot, 0, AL_FILTER_NULL);
+	}
+
+	if (alGetError() != AL_NO_ERROR) {
+		WWDEBUG_SAY(("OpenAL: failed to update reverb sends.\n"));
+	}
+
+	m_ReverbConnected = connect;
+}
+
+void OpenALAudioClass::Apply_Reverb_Properties(const EFXEAXREVERBPROPERTIES &props, float slot_gain)
+{
+	if (!m_ReverbCreated) {
+		return;
+	}
+
+	if (m_ReverbIsEAX) {
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_DENSITY, props.flDensity);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_DIFFUSION, props.flDiffusion);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_GAIN, props.flGain);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_GAINHF, props.flGainHF);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_GAINLF, props.flGainLF);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_DECAY_TIME, props.flDecayTime);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_DECAY_HFRATIO, props.flDecayHFRatio);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_DECAY_LFRATIO, props.flDecayLFRatio);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_REFLECTIONS_GAIN, props.flReflectionsGain);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_REFLECTIONS_DELAY, props.flReflectionsDelay);
+		m_alEffectfv(m_ReverbEffect, AL_EAXREVERB_REFLECTIONS_PAN, props.flReflectionsPan);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_LATE_REVERB_GAIN, props.flLateReverbGain);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_LATE_REVERB_DELAY, props.flLateReverbDelay);
+		m_alEffectfv(m_ReverbEffect, AL_EAXREVERB_LATE_REVERB_PAN, props.flLateReverbPan);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_ECHO_TIME, props.flEchoTime);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_ECHO_DEPTH, props.flEchoDepth);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_MODULATION_TIME, props.flModulationTime);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_MODULATION_DEPTH, props.flModulationDepth);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_AIR_ABSORPTION_GAINHF, props.flAirAbsorptionGainHF);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_HFREFERENCE, props.flHFReference);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_LFREFERENCE, props.flLFReference);
+		m_alEffectf(m_ReverbEffect, AL_EAXREVERB_ROOM_ROLLOFF_FACTOR, props.flRoomRolloffFactor);
+		m_alEffecti(m_ReverbEffect, AL_EAXREVERB_DECAY_HFLIMIT, props.iDecayHFLimit);
+	} else {
+		// Standard reverb: same parameters minus the EAX-only ones, clamped to its ranges.
+		m_alEffectf(m_ReverbEffect, AL_REVERB_DENSITY, props.flDensity);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_DIFFUSION, props.flDiffusion);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_GAIN, props.flGain);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_GAINHF, props.flGainHF);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_DECAY_TIME, props.flDecayTime);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_DECAY_HFRATIO, props.flDecayHFRatio);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_REFLECTIONS_GAIN, std::min(props.flReflectionsGain, AL_REVERB_MAX_REFLECTIONS_GAIN));
+		m_alEffectf(m_ReverbEffect, AL_REVERB_REFLECTIONS_DELAY, props.flReflectionsDelay);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_LATE_REVERB_GAIN, std::min(props.flLateReverbGain, AL_REVERB_MAX_LATE_REVERB_GAIN));
+		m_alEffectf(m_ReverbEffect, AL_REVERB_LATE_REVERB_DELAY, props.flLateReverbDelay);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_AIR_ABSORPTION_GAINHF, props.flAirAbsorptionGainHF);
+		m_alEffectf(m_ReverbEffect, AL_REVERB_ROOM_ROLLOFF_FACTOR, props.flRoomRolloffFactor);
+		m_alEffecti(m_ReverbEffect, AL_REVERB_DECAY_HFLIMIT, props.iDecayHFLimit);
+	}
+
+	// Effect parameters are copied into the slot when it is (re)attached.
+	m_alAuxiliaryEffectSloti(m_ReverbSlot, AL_EFFECTSLOT_EFFECT, static_cast<ALint>(m_ReverbEffect));
+	m_alAuxiliaryEffectSlotf(m_ReverbSlot, AL_EFFECTSLOT_GAIN, std::max(0.0F, std::min(slot_gain, 1.0F)));
+
+	if (alGetError() != AL_NO_ERROR) {
+		WWDEBUG_SAY(("OpenAL: failed to apply reverb properties.\n"));
+	}
+}
+
+void OpenALAudioClass::Update_Reverb_State()
+{
+	const bool want_reverb = Is_Reverb_Enabled() && m_alcContext != nullptr;
+
+	if (!want_reverb) {
+		// Disconnect immediately; keep the objects so re-enabling is cheap.
+		if (m_ReverbConnected) {
+			Connect_Reverb_Sends(false);
+			m_ReverbFadeTime = 0.0F;
+			m_ReverbGainCurrent = 0.0F;
+		}
+		return;
+	}
+
+	if (!m_ReverbCreated) {
+		if (m_ReverbFailed) {
+			return;
+		}
+
+		if (!Create_Reverb()) {
+			m_ReverbFailed = true;
+			return;
+		}
+	}
+
+	const REVERB_ENVIRONMENT env = Get_Reverb_Environment();
+
+	if (!m_ReverbConnected) {
+		// Start directly in the requested environment and fade the reverb in.
+		m_ReverbTarget = env;
+		m_ReverbCurrent = Get_Reverb_Preset(env);
+		m_ReverbFrom = m_ReverbCurrent;
+		m_ReverbGainFrom = 0.0F;
+		m_ReverbGainCurrent = 0.0F;
+		m_ReverbFadeElapsed = 0.0F;
+		m_ReverbFadeTime = REVERB_FADE_SECONDS;
+
+		Apply_Reverb_Properties(m_ReverbCurrent, m_ReverbGainCurrent);
+		Connect_Reverb_Sends(true);
+	} else if (env != m_ReverbTarget) {
+		// Cross-fade from wherever we currently are to the new preset.
+		m_ReverbFrom = m_ReverbCurrent;
+		m_ReverbGainFrom = m_ReverbGainCurrent;
+		m_ReverbTarget = env;
+		m_ReverbFadeElapsed = 0.0F;
+		m_ReverbFadeTime = REVERB_FADE_SECONDS;
+	}
+}
+
+void OpenALAudioClass::On_Reverb_Settings_Changed()
+{
+	Update_Reverb_State();
+}
+
+void OpenALAudioClass::Update_Environment_Effects(unsigned int milliseconds)
+{
+	if (!m_ReverbConnected || m_ReverbFadeTime <= 0.0F) {
+		return;
+	}
+
+	m_ReverbFadeElapsed += static_cast<float>(milliseconds) / 1000.0F;
+	const float t = std::min(m_ReverbFadeElapsed / m_ReverbFadeTime, 1.0F);
+
+	const EFXEAXREVERBPROPERTIES &to = Get_Reverb_Preset(m_ReverbTarget);
+	const EFXEAXREVERBPROPERTIES &from = m_ReverbFrom;
+	auto lerp = [t](float a, float b) { return a + (b - a) * t; };
+
+	EFXEAXREVERBPROPERTIES &cur = m_ReverbCurrent;
+	cur.flDensity = lerp(from.flDensity, to.flDensity);
+	cur.flDiffusion = lerp(from.flDiffusion, to.flDiffusion);
+	cur.flGain = lerp(from.flGain, to.flGain);
+	cur.flGainHF = lerp(from.flGainHF, to.flGainHF);
+	cur.flGainLF = lerp(from.flGainLF, to.flGainLF);
+	cur.flDecayTime = lerp(from.flDecayTime, to.flDecayTime);
+	cur.flDecayHFRatio = lerp(from.flDecayHFRatio, to.flDecayHFRatio);
+	cur.flDecayLFRatio = lerp(from.flDecayLFRatio, to.flDecayLFRatio);
+	cur.flReflectionsGain = lerp(from.flReflectionsGain, to.flReflectionsGain);
+	cur.flReflectionsDelay = lerp(from.flReflectionsDelay, to.flReflectionsDelay);
+	cur.flLateReverbGain = lerp(from.flLateReverbGain, to.flLateReverbGain);
+	cur.flLateReverbDelay = lerp(from.flLateReverbDelay, to.flLateReverbDelay);
+	for (int i = 0; i < 3; ++i) {
+		cur.flReflectionsPan[i] = lerp(from.flReflectionsPan[i], to.flReflectionsPan[i]);
+		cur.flLateReverbPan[i] = lerp(from.flLateReverbPan[i], to.flLateReverbPan[i]);
+	}
+	cur.flEchoTime = lerp(from.flEchoTime, to.flEchoTime);
+	cur.flEchoDepth = lerp(from.flEchoDepth, to.flEchoDepth);
+	cur.flModulationTime = lerp(from.flModulationTime, to.flModulationTime);
+	cur.flModulationDepth = lerp(from.flModulationDepth, to.flModulationDepth);
+	cur.flAirAbsorptionGainHF = lerp(from.flAirAbsorptionGainHF, to.flAirAbsorptionGainHF);
+	cur.flHFReference = lerp(from.flHFReference, to.flHFReference);
+	cur.flLFReference = lerp(from.flLFReference, to.flLFReference);
+	cur.flRoomRolloffFactor = lerp(from.flRoomRolloffFactor, to.flRoomRolloffFactor);
+	cur.iDecayHFLimit = (t >= 1.0F) ? to.iDecayHFLimit : from.iDecayHFLimit;
+
+	m_ReverbGainCurrent = lerp(m_ReverbGainFrom, 1.0F);
+
+	Apply_Reverb_Properties(cur, m_ReverbGainCurrent);
+
+	if (t >= 1.0F) {
+		m_ReverbFadeTime = 0.0F;
+		m_ReverbFadeElapsed = 0.0F;
+	}
+}
+
+void OpenALAudioClass::Debug_Describe(char *text, int size)
+{
+	if (size <= 0) {
+		return;
+	}
+	ALfloat listener_gain = -1.0F;
+	alGetListenerf(AL_GAIN, &listener_gain);
+	int playing = 0, paused = 0, stopped = 0, initial = 0, silent = 0;
+	auto count = [&](const DynamicVectorClass<ALuint> &sources) {
+		for (int index = 0; index < sources.Count(); ++index) {
+			ALint state = 0;
+			ALfloat gain = 0.0F;
+			alGetSourcei(sources[index], AL_SOURCE_STATE, &state);
+			alGetSourcef(sources[index], AL_GAIN, &gain);
+			playing += state == AL_PLAYING;
+			paused += state == AL_PAUSED;
+			stopped += state == AL_STOPPED;
+			initial += state == AL_INITIAL;
+			silent += (state == AL_PLAYING && gain < 0.001F);
+		}
+	};
+	count(m_2DSampleHandles);
+	count(m_3DSampleHandles);
+	snprintf(text, size, "al listener %.2f playing %d (silent %d) paused %d stopped %d initial %d err 0x%x", listener_gain, playing, silent,
+		paused, stopped, initial, alGetError());
 }

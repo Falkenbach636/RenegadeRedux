@@ -150,6 +150,23 @@ void MultiHUDClass::Shutdown(void)
 }
 
 //-----------------------------------------------------------------------------
+// OpenW3D: after a live resolution change, refresh the screen mapping and the
+// (screen-size dependent) font. The renderers are rebuilt every frame.
+void MultiHUDClass::Update_Screen_Size(void)
+{
+#ifdef WWDEBUG
+	if (PTextRenderer != nullptr) {
+		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+	}
+#endif
+
+	if (NameRenderer != nullptr) {
+		StyleMgrClass::Assign_Font(NameRenderer, StyleMgrClass::FONT_INGAME_TXT);
+		NameRenderer->Set_Mono_Spaced(true);
+	}
+}
+
+//-----------------------------------------------------------------------------
 void MultiHUDClass::Render_Text(WideStringClass & text, float x, float y, unsigned int color)
 {
 	if (NameRenderer) {

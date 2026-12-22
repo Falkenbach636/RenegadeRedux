@@ -141,6 +141,41 @@ RadioCommandDisplayClass::Initialize (void)
 
 ////////////////////////////////////////////////////////////////
 //
+//	Update_Screen_Size (OpenW3D)
+//
+//	After a live resolution change, rebuild the backdrop and text
+// for the new screen size. The contents are kept.
+//
+////////////////////////////////////////////////////////////////
+void
+RadioCommandDisplayClass::Update_Screen_Size (void)
+{
+	EvaSettingsDefClass *settings = EvaSettingsDefClass::Get_Instance ();
+	if (TextWindow == nullptr || settings == nullptr) {
+		return ;
+	}
+
+	//
+	//	Set_Backdrop hides the text window, so remember whether it was shown
+	//
+	bool was_displayed = TextWindow->Is_Displayed ();
+
+	TextWindow->Set_Backdrop ("hud_6x4_Messages.tga", settings->Get_Objectives_Screen_Rect (),
+		settings->Get_Objectives_Texture_Size (), settings->Get_Objectives_Endcap_Rect (),
+		settings->Get_Objectives_Fadeout_Rect (), settings->Get_Objectives_Background_Rect ());
+	TextWindow->Set_Text_Area (settings->Get_Objectives_Text_Rect ());
+	TextWindow->Invalidate_View ();
+
+	if (was_displayed) {
+		TextWindow->Display (true);
+	}
+
+	return ;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	Update
 //
 ////////////////////////////////////////////////////////////////

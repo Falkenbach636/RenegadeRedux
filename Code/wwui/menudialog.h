@@ -94,6 +94,7 @@ public:
 	//	Informational
 	//
 	bool						Is_Active_Menu (void) const	{ return (ActiveMenu == this); }
+	static int				Get_Menu_Count (void)			{ return MenuStack.Count (); }	// OpenW3D: menus currently alive
 
 	//
 	//	From DialogBaseClass

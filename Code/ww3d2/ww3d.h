@@ -120,6 +120,7 @@ public:
 	static WW3DErrorType		Set_Device_Resolution(int w=-1,int h=-1,int bits=-1,int windowed=-1, bool resize_window=false );
 
 	static bool					Is_Windowed( void );
+	static bool					Draws_When_Unfocused( void );	// windowed, or Vulkan (borderless fullscreen)
 	static WW3DErrorType		Toggle_Windowed ( void );
 	static void					Set_Window( void *hwnd );
 	static void *				Get_Window( void );

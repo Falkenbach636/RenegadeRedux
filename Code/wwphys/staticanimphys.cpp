@@ -94,7 +94,11 @@ StaticAnimPhysClass::StaticAnimPhysClass(void) :
 StaticAnimPhysClass::~StaticAnimPhysClass(void)
 {
 	if (ShadowProjector != nullptr) {
-		PhysicsSceneClass::Get_Instance()->Remove_Static_Texture_Projector(ShadowProjector);
+		// The scene may already be gone when objects are destroyed during program shutdown
+		// (e.g. quitting straight out of a running level).
+		if (PhysicsSceneClass *scene = PhysicsSceneClass::Get_Instance()) {
+			scene->Remove_Static_Texture_Projector(ShadowProjector);
+		}
 		ShadowProjector->Release_Ref();
 		ShadowProjector = nullptr;
 	}
@@ -160,7 +164,9 @@ void StaticAnimPhysClass::Update_Sun_Status(void)
 void StaticAnimPhysClass::Set_Shadow(TexProjectClass * shadow)
 {
 	if (ShadowProjector != nullptr) {
-		PhysicsSceneClass::Get_Instance()->Remove_Static_Texture_Projector(ShadowProjector);
+		if (PhysicsSceneClass *scene = PhysicsSceneClass::Get_Instance()) {
+			scene->Remove_Static_Texture_Projector(ShadowProjector);
+		}
 		ShadowProjector->Release_Ref();
 		ShadowProjector = nullptr;
 	}

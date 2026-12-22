@@ -58,7 +58,7 @@ class Vector4;
 class StringClass;
 class DX8VertexBufferClass;
 class FVFInfoClass;
-struct IDirect3DVertexBuffer9;
+class RhiVertexBuffer;
 class VertexBufferClass;
 struct VertexFormatXYZNDUV2;
 
@@ -81,12 +81,12 @@ public:
 class VertexBufferClass : public RefCountClass
 {
 protected:
-	VertexBufferClass(unsigned type, unsigned FVF, unsigned short VertexCount);
+	VertexBufferClass(unsigned type, unsigned FVF, unsigned int VertexCount);
 	virtual ~VertexBufferClass();
 public:
 
 	inline const FVFInfoClass& FVF_Info() const { return *fvf_info; }
-	inline unsigned short Get_Vertex_Count() const { return VertexCount; }
+	inline unsigned int Get_Vertex_Count() const { return VertexCount; }
 	inline unsigned Type() const { return type; }
 
 	void Add_Engine_Ref() const;
@@ -113,7 +113,7 @@ public:
 
 protected:
 	unsigned							type;
-	unsigned short					VertexCount;
+	unsigned int					VertexCount;
 	mutable int						engine_refs;
 	FVFInfoClass*					fvf_info;
 };
@@ -139,8 +139,8 @@ class DynamicVBAccessClass
 
 	const FVFInfoClass& FVFInfo;
 	unsigned Type;
-	unsigned short VertexCount;
-	unsigned short VertexBufferOffset;
+	unsigned int VertexCount;
+	unsigned int VertexBufferOffset;
 	VertexBufferClass* VertexBuffer;
 //	static VertexFormatXYZNDUV2* _Get_Sorting_Vertex_Array();
 
@@ -152,13 +152,13 @@ public:
 	// Note: Even though the constructor takes fvf as a parameter, currently the
 	// only acceptable parameter is "dynamic_fvf_type". Any other type will
 	// result to an assert.
-	DynamicVBAccessClass(unsigned type,unsigned fvf,unsigned short vertex_count);
+	DynamicVBAccessClass(unsigned type,unsigned fvf,unsigned int vertex_count);
 	~DynamicVBAccessClass();
 
 	// Access fvf
 	const FVFInfoClass& FVF_Info() const { return FVFInfo; }
 	unsigned Get_Type() const { return Type; }
-	unsigned short Get_Vertex_Count() const { return VertexCount; }
+	unsigned int Get_Vertex_Count() const { return VertexCount; }
 
 	// Call at the end of the execution, or at whatever time you wish to release
 	// the recycled dynamic vertex buffer.
@@ -211,13 +211,13 @@ public:
 		USAGE_NPATCHES=4
 	};
 
-	DX8VertexBufferClass(unsigned FVF, unsigned short VertexCount, UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector4* diffuse, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector4* diffuse, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(unsigned FVF, unsigned int VertexCount, UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector2* tex_coords, unsigned int VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector4* diffuse, const Vector2* tex_coords, unsigned int VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector4* diffuse, const Vector2* tex_coords, unsigned int VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector2* tex_coords, unsigned int VertexCount,UsageType usage=USAGE_DEFAULT);
 
-	IDirect3DVertexBuffer9* Get_DX8_Vertex_Buffer() { return VertexBuffer; }
+	RhiVertexBuffer* Get_DX8_Vertex_Buffer() { return VertexBuffer; }
 
 	void Copy(const Vector3* loc, unsigned first_vertex, unsigned count);
 	void Copy(const Vector3* loc, const Vector2* uv, unsigned first_vertex, unsigned count);
@@ -227,7 +227,7 @@ public:
 	void Copy(const Vector3* loc, const Vector2* uv, const Vector4* diffuse, unsigned first_vertex, unsigned count);
 
 protected:
-	IDirect3DVertexBuffer9*		VertexBuffer;
+	RhiVertexBuffer*		VertexBuffer;
 
 	void Create_Vertex_Buffer(UsageType usage);
 };
@@ -250,7 +250,7 @@ class SortingVertexBufferClass : public VertexBufferClass
 protected:
 	~SortingVertexBufferClass();
 public:
-	SortingVertexBufferClass(unsigned short VertexCount);
+	SortingVertexBufferClass(unsigned int VertexCount);
 };
 
 

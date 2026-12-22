@@ -66,6 +66,7 @@ public:
 	static void		Shutdown(void);
 	static void		Think(void);
 	static void		Render(void);
+	static void		Update_Screen_Size(void);	// OpenW3D: after a live resolution change
 
 	static void		Toggle();
 	static bool		Is_On();

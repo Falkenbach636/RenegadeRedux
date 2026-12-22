@@ -59,7 +59,7 @@
 #include "dx8fvf.h"
 
 // 12 Triangles for index buffer
-const unsigned short Indices[]=
+const unsigned int Indices[]=
 {
 	3,5,1,
 	7,5,3,
@@ -284,7 +284,7 @@ void Line3DClass::Render(RenderInfoClass & /*rinfo*/)
 	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_DX8,36);
 	{
 		DynamicIBAccessClass::WriteLockClass Lock(&ib);
-		unsigned short *mem=Lock.Get_Index_Array();
+		unsigned int *mem=Lock.Get_Index_Array();
 		for (int i=0; i<36; i++)
 			mem[i]=Indices[i];
 	}

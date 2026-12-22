@@ -59,6 +59,9 @@ public:
 
 	void								Set_Model(DazzleRenderObjClass * model);
 	void								Set_Time_Of_Day(float time);
+	// How bright the lamps look (all vehicles): 1 at night, less by day.
+	static void						Set_Lamp_Brightness(float brightness)	{ LampBrightness = brightness; }
+	static float					LampBrightness;
 	void								Pre_Render_Update(VehiclePhysClass * parent);
 
 	static bool						Is_Vehicle_Dazzle(RenderObjClass * model);

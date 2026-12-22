@@ -52,6 +52,29 @@
 #include "dialogtransition.h"
 #include "systimer.h"
 #include "tooltip.h"
+#include "ww3d.h"
+#include <cstdarg>
+#include <cstdio>
+
+void WWUI_Menu_Trace (const char *format, ...)
+{
+	static int lines = 0;
+	if (lines >= 4000) {
+		return;
+	}
+	FILE *file = fopen ("_menu.log", lines == 0 ? "w" : "a");
+	if (file == nullptr) {
+		return;
+	}
+	++lines;
+	fprintf (file, "%10lu  ", (unsigned long)GetTickCount ());
+	va_list args;
+	va_start (args, format);
+	vfprintf (file, format, args);
+	va_end (args);
+	fputc (10, file);
+	fclose (file);
+}
 
 
 ////////////////////////////////////////////////////////////////
@@ -151,9 +174,15 @@ DialogMgrClass::Reset_Inputs (void)
 	//
 	//	Update the cached mouse button states
 	//
+	const bool was[3] = { LastMouseButtonState[MB_LBUTTON] != 0, LastMouseButtonState[MB_MBUTTON] != 0, LastMouseButtonState[MB_RBUTTON] != 0 };
 	LastMouseButtonState[MB_LBUTTON] = Input->Is_Button_Down (VK_LBUTTON);
 	LastMouseButtonState[MB_MBUTTON] = Input->Is_Button_Down (VK_MBUTTON);
 	LastMouseButtonState[MB_RBUTTON] = Input->Is_Button_Down (VK_RBUTTON);
+	if (DialogList.Count () > 0 && (was[0] != (LastMouseButtonState[MB_LBUTTON] != 0) || was[1] != (LastMouseButtonState[MB_MBUTTON] != 0) ||
+		was[2] != (LastMouseButtonState[MB_RBUTTON] != 0))) {
+		WWUI_Menu_Trace ("mouse buttons L%d M%d R%d (dialogs %d)", int(LastMouseButtonState[MB_LBUTTON] != 0), int(LastMouseButtonState[MB_MBUTTON] != 0),
+			int(LastMouseButtonState[MB_RBUTTON] != 0), DialogList.Count ());
+	}
 	return ;
 }
 
@@ -442,7 +471,7 @@ DialogMgrClass::Render (void)
 {
 	WWMEMLOG(MEM_GAMEDATA);
 
-	if (!GameInFocus) {
+	if (!GameInFocus && !WW3D::Draws_When_Unfocused()) {	// a windowed / borderless game keeps drawing in the background
 		GameWasInFocus=false;
 		return;
 	}

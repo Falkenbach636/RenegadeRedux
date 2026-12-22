@@ -381,6 +381,15 @@ void Game_Shutdown(void)
 	CampaignManager::Shutdown();
 
 	SystemSettings::Shutdown();
+	// A level still loaded behind the menu (e.g. the window closed while a game is paused) is
+	// unloaded by the combat mode's shutdown; do that before the managers it uses are gone.
+	{
+		GameModeClass *combat = GameModeManager::Find("Combat");
+		if (combat != nullptr && !combat->Is_Inactive()) {
+			combat->Deactivate();
+			combat->Safely_Deactivate();
+		}
+	}
 	CombatManager::Shutdown();
 
 	//Analyze_Soldier_Bandwidth();

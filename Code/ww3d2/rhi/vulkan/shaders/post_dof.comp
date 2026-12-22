@@ -1,0 +1,65 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Depth of field (--depth-of-field / DepthOfField): distance blur behind the focus point.
+//
+// Only the far field blurs: a shooter needs what is in front of the player sharp, so nothing closer
+// than the focus distance is ever blurred, and the blur grows gradually with distance behind it
+// (starting at 1.2x the focus distance + 1 m, full 1.5x the focus distance + 10 m further). Gather with a 24-tap disk; a
+// sample only counts if its own blur radius reaches this pixel, so sharp objects in front keep clean
+// edges instead of bleeding into the blurred background.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene;			// linear clamp, output size
+layout(set = 0, binding = 1) uniform sampler2D scene_depth;		// point clamp, render size
+layout(set = 0, binding = 4) uniform sampler2D focus;			// 1x1: x = focus distance
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+
+#include "post_common.glsl"
+
+float blur_radius(float z, float f)
+{
+	if (z < NEAR_KEEP) {
+		return 0.0;
+	}
+	float start = f * 1.2 + 1.0;
+	float t = clamp((z - start) / (f * 1.5 + 10.0), 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t) * pc.extra.x * pc.params.x;
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) {
+		return;
+	}
+	vec2 texel = 1.0 / pc.size.xy;
+	vec2 uv = (vec2(p) + 0.5) * texel;
+	vec4 center = textureLod(scene, uv, 0.0);
+	float f = max(texelFetch(focus, ivec2(0), 0).x, 1.0);
+	float z = linear_depth(textureLod(scene_depth, uv, 0.0).r);
+	float radius = blur_radius(z, f);
+	if (pc.extra.z > 0.5) {	// OPENW3D_DOF_DEBUG: r = blur radius / max, g = focus / 100 m, b = distance / 100 m
+		imageStore(result, p, vec4(radius / max(pc.extra.x, 1e-3), f / 100.0, z / 100.0, 1.0));
+		return;
+	}
+	if (radius < 0.5) {
+		imageStore(result, p, center);
+		return;
+	}
+	vec3 sum = center.rgb;
+	float weight = 1.0;
+	const float golden = 2.39996323;
+	for (int i = 0; i < 24; ++i) {
+		float r = sqrt((float(i) + 0.5) / 24.0) * radius;
+		float a = float(i) * golden;
+		vec2 offset = vec2(cos(a), sin(a)) * r;
+		vec2 suv = uv + offset * texel;
+		float sr = blur_radius(linear_depth(textureLod(scene_depth, suv, 0.0).r), f);
+		float w = clamp(sr - r + 1.0, 0.0, 1.0);
+		sum += textureLod(scene, suv, 0.0).rgb * w;
+		weight += w;
+	}
+	imageStore(result, p, vec4(sum / weight, center.a));
+}

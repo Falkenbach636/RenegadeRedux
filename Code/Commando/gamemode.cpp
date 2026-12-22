@@ -228,7 +228,10 @@ void	GameModeManager::Render( void )
 		DX8RendererDebugger::Update();
 
 		bool do_pscene = (COMBAT_SCENE != nullptr) && !cNetwork::I_Am_Only_Server();
-		if (!GameInFocus) do_pscene=false;	// Don't render the game scene if the applicationisn't active
+		// A windowed game keeps drawing while another window has focus; only (exclusive) fullscreen
+		// stops, as the original did, which otherwise left the window black after alt-tab.
+		const bool visible = GameInFocus || WW3D::Draws_When_Unfocused();
+		if (!visible) do_pscene=false;	// Don't render the game scene if the applicationisn't active
 		if (do_pscene) {
 
 			//
@@ -246,7 +249,7 @@ void	GameModeManager::Render( void )
 			WW3D::Begin_Render (clear, clear, BackgroundMgrClass::Get_Clear_Color());
 		}
 
-		if (GameInFocus) {
+		if (visible) {
 			WWPROFILE( "Render Game Modes" );
 			for (	SLNode<GameModeClass> *game_mode_node = GameModeList.Head();
 					game_mode_node != nullptr;
@@ -289,7 +292,7 @@ void	GameModeManager::Render( void )
 		*/
 
 		// Only update the movie when the application is active
-		if (GameInFocus) {
+		if (visible) {
 			WWPROFILE( "BINK" );
 			BINKMovie::Render();
 		}

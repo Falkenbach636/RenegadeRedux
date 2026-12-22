@@ -57,8 +57,15 @@
 #include "soldier.h"
 #include "segline.h"
 #include "timeddecophys.h"
+#include "assetmgr.h"
+#include "dx8wrapper.h"
+#include "texture.h"
+#include "surfaceclass.h"
+#include <algorithm>
+#include <math.h>
 #include "simplegameobj.h"
 #include "c4.h"
+#include "transientlights.h"
 
 
 /*
@@ -72,6 +79,93 @@ const float _INSTANT_BULLET_THRESHHOLD	= 400;  // If speed is >= _INSTANT_BULLET
 ** This is a static object that simply manages the active beam effect.  Its job is to cache un-used beams
 ** so that we aren't allocating them at run time and to add new beam effects to the scene when needed.
 */
+/*
+** A beam (Obelisk of Light, lasers, railguns, ion weapons) drawn in three passes: a wide soft glow in
+** the beam's colour, the authored strands, and over them a narrow white-hot core (straight beams only:
+** subdivided beams re-randomise their shape every pass). The glow and core use a smooth cross-section
+** made here (a soft core and a long falloff), so they look the same with or without HD textures.
+*/
+static TextureClass * Beam_Profile_Texture(void)
+{
+	static TextureClass * profile = nullptr;
+	if (profile == nullptr) {
+		const int width = 64;
+		const int height = 8;
+		SurfaceClass * surface = NEW_REF(SurfaceClass,(width, height, WW3D_FORMAT_A8R8G8B8));
+		int pitch = 0;
+		unsigned char * bits = (unsigned char *) surface->Lock(&pitch);
+		if (bits != nullptr) {
+			for (int x = 0; x < width; ++x) {
+				const float u = (x + 0.5f) / width * 2.0f - 1.0f;
+				const float edge = (1.0f - u * u) * (1.0f - u * u);
+				const float value = std::min(1.0f, expf(-(u / 0.16f) * (u / 0.16f)) + 0.75f * expf(-fabsf(u) / 0.3f) * edge);
+				const unsigned char c = (unsigned char)(value * 255.0f + 0.5f);
+				for (int y = 0; y < height; ++y) {
+					unsigned char * texel = bits + y * pitch + x * 4;
+					texel[0] = c; texel[1] = c; texel[2] = c; texel[3] = 255;	// B G R A
+				}
+			}
+			surface->Unlock();
+			profile = NEW_REF(TextureClass,(surface, TextureClass::MIP_LEVELS_ALL));
+		}
+		REF_PTR_RELEASE(surface);
+	}
+	return profile;
+}
+
+class BeamLineClass : public SegmentedLineClass
+{
+public:
+	virtual void Render(RenderInfoClass & rinfo) override
+	{
+		if (!Is_Not_Hidden_At_All()) {
+			return;
+		}
+		TextureClass * profile = Beam_Profile_Texture();
+		if (profile == nullptr) {
+			SegmentedLineClass::Render(rinfo);
+			return;
+		}
+
+		Matrix4 world;
+		DX8Wrapper::Get_Transform(D3DTS_WORLD, world);
+		TextureClass * texture = Get_Texture();
+		const float width = Get_Width();
+		const unsigned int levels = Get_Subdivision_Levels();
+		Vector3 color;
+		Get_Color(color);
+
+		// Glow.
+		Set_Texture(profile);
+		Set_Subdivision_Levels(0);
+		Set_Width(width * 3.0f);
+		Set_Color(color * 0.4f);
+		Render_Seg_Line(rinfo);
+		DX8Wrapper::Set_Transform(D3DTS_WORLD, world);
+
+		// The authored beam.
+		Set_Texture(texture);
+		Set_Subdivision_Levels(levels);
+		Set_Width(width);
+		Set_Color(color);
+		Render_Seg_Line(rinfo);
+		DX8Wrapper::Set_Transform(D3DTS_WORLD, world);
+
+		// White-hot core.
+		if (levels == 0) {
+			Set_Texture(profile);
+			Set_Width(width * 0.3f);
+			Set_Color(color * 0.45f + Vector3(0.45f, 0.45f, 0.45f));
+			Render_Seg_Line(rinfo);
+			DX8Wrapper::Set_Transform(D3DTS_WORLD, world);
+			Set_Texture(texture);
+			Set_Width(width);
+			Set_Color(color);
+		}
+		REF_PTR_RELEASE(texture);
+	}
+};
+
 class BeamEffectManagerClass : public CombatPhysObserverClass
 {
 public:
@@ -107,6 +201,11 @@ void	BeamEffectManagerClass::Shutdown( void )
 	while (UnusedBeamList.Peek_Head()) {
 		UnusedBeamList.Release_Head();
 	}
+}
+
+void	BulletManager::Free_Beams( void )
+{
+	_TheBeamEffectManager.Shutdown();
 }
 
 void BeamEffectManagerClass::Create_Beam_Effect(const AmmoDefinitionClass * ammo_def,const Vector3 & p0,const Vector3 & p1)
@@ -166,6 +265,9 @@ void BeamEffectManagerClass::Create_Beam_Effect(const AmmoDefinitionClass * ammo
 
 	COMBAT_SCENE->Add_Dynamic_Object(beam_wrapper);
 
+	// The beam lights what it passes and hits (dynamic lights, ray traced renderers).
+	TransientLights::Add_Beam(p0, p1, ammo_def->BeamColor, ammo_def->BeamTime);
+
 	REF_PTR_RELEASE(beam_wrapper);
 	REF_PTR_RELEASE(beam_model);
 	REF_PTR_RELEASE(beam_texture);
@@ -183,7 +285,7 @@ void BeamEffectManagerClass::Object_Removed_From_Scene(PhysClass * observed_obj)
 void BeamEffectManagerClass::Internal_Get_New_Beam(SegmentedLineClass ** set_beam_model,TimedDecorationPhysClass ** set_beam_wrapper)
 {
 	if (UnusedBeamList.Is_Empty()) {
-		SegmentedLineClass * beam_model = NEW_REF(SegmentedLineClass,());
+		SegmentedLineClass * beam_model = NEW_REF(BeamLineClass,());
 
 		TimedDecorationPhysClass * beam_wrapper = NEW_REF(TimedDecorationPhysClass,());
 		beam_wrapper->Enable_Dont_Save(true);
@@ -950,6 +1052,13 @@ MultiListClass<BulletClass>	DeadBulletList;
 void	BulletManager::Init( void )
 {
 	_TheBeamEffectManager.Init();
+}
+
+void	BulletManager::Create_Beam_Effect( const AmmoDefinitionClass * def, const Vector3 & p0, const Vector3 & p1 )
+{
+	if (def != nullptr && def->BeamEnabled) {
+		_TheBeamEffectManager.Create_Beam_Effect(def,p0,p1);
+	}
 }
 
 void	BulletManager::Shutdown( void )

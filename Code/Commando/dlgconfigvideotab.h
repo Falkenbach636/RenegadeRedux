@@ -84,6 +84,7 @@ public:
 	void On_Init_Dialog (void) override;
 	void On_Destroy (void) override;
 	void On_SliderCtrl_Pos_Changed (SliderCtrlClass *slider_ctrl, int ctrl_id, int new_pos) override;
+	void On_ComboBoxCtrl_Sel_Change (ComboBoxCtrlClass *combo_ctrl, int ctrl_id, int old_sel, int new_sel) override;
 
 	//
 	//	Gamma adjustments
@@ -95,9 +96,21 @@ public:
 	static int	Get_Contrast (void)				{ return ContrastLevel; }
 	static void	Set_Contrast (int level)		{ ContrastLevel = level; Update_Gamma();}
 
+	//
+	//	OpenW3D: resolution chosen on the tab, applied by the main loop at the start of the next frame
+	// (not inside dialog code). Request_Resolution is also used by the OPENW3D_TEST_RESOLUTION hook.
+	//
+	static void	Request_Resolution (int width, int height)	{ PendingWidth = width; PendingHeight = height; }
+	static void	Request_Display_Mode (int mode, int width, int height)	{ PendingMode = mode; PendingWidth = width; PendingHeight = height; }
+	static void	Apply_Pending_Resolution (void);
+
 protected:
 
 	bool UpdateGamma;
+	int  ShownWidth  = 0;	// OpenW3D: resolution the combo showed when the tab opened
+	int  ShownHeight = 0;
+	int  ShownMode   = -1;	// OpenW3D: DX8Wrapper::DISPLAY_MODE_* the tab opened with
+	bool ShownLock   = true;
 
 	///////////////////////////////////////////////////////////////////
 	//	Protected methods
@@ -112,6 +125,25 @@ protected:
 	static int GammaLevel;
 	static int BrightnessLevel;
 	static int ContrastLevel;
+	static int PendingWidth;
+	static int PendingHeight;
+	static int PendingMode;	// OpenW3D: -1 = keep the display mode
+};
+
+
+//////////////////////////////////////////////////////////////////////
+//
+//	DlgConfigEnhancementsTabClass (OpenW3D)
+//
+//////////////////////////////////////////////////////////////////////
+class DlgConfigEnhancementsTabClass : public ChildDialogClass
+{
+public:
+	DlgConfigEnhancementsTabClass (void);
+
+	void On_Init_Dialog (void) override;
+	void On_ComboBoxCtrl_Sel_Change (ComboBoxCtrlClass *combo_ctrl, int ctrl_id, int old_sel, int new_sel) override;
+	void On_Destroy (void) override;
 };
 
 

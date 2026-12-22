@@ -46,6 +46,7 @@
 #include "wwprofile.h"
 #include "wwmemlog.h"
 #include <algorithm>
+#include <cstdlib>
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 //	Registry value names
@@ -81,6 +82,9 @@ static constexpr int MAX_VIRTUAL_CHANNELS		= 100;
 //	Static member initialization
 ////////////////////////////////////////////////////////////////////////////////////////////////
 WWAudioClass *WWAudioClass::_theInstance = nullptr;
+int WWAudioClass::_HeadphoneMode = -1;
+bool WWAudioClass::_ReverbEnabled = false;
+WWAudioClass::REVERB_ENVIRONMENT WWAudioClass::_ReverbEnvironment = WWAudioClass::REVERB_ENV_OUTDOOR;
 
 WWAudioClass::WWAudioClass(bool lite)
  :
@@ -544,7 +548,129 @@ WWAudioClass::On_Frame_Update (unsigned int milliseconds)
 	//	Update any fading we have going on
 	//
 	//Update_Fade ();
+
+	//
+	//	Let the backend advance optional environment effects (reverb cross-fades).
+	//
+	Update_Environment_Effects (time_delta);
 	return;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Get_Env_Toggle
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+int
+WWAudioClass::Get_Env_Toggle (const char *name)
+{
+	const char *value = ::getenv (name);
+	if (value == nullptr || value[0] == '\0') {
+		return -1;
+	}
+
+	return (value[0] == '0' || value[0] == 'n' || value[0] == 'N' || value[0] == 'f' || value[0] == 'F') ? 0 : 1;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Get_Headphone_Mode_Setting
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+int
+WWAudioClass::Get_Headphone_Mode_Setting (void)
+{
+	const int env = Get_Env_Toggle ("OPENW3D_HRTF");
+	return (env >= 0) ? env : _HeadphoneMode;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Set_Headphone_Mode
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+void
+WWAudioClass::Set_Headphone_Mode (bool onoff)
+{
+	const int new_mode = onoff ? 1 : 0;
+	if (_HeadphoneMode == new_mode) {
+		return;
+	}
+
+	_HeadphoneMode = new_mode;
+	if (_theInstance != nullptr) {
+		_theInstance->On_Headphone_Mode_Changed ();
+	}
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Is_Headphone_Mode
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+bool
+WWAudioClass::Is_Headphone_Mode (void)
+{
+	return Get_Headphone_Mode_Setting () == 1;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Set_Reverb_Enabled
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+void
+WWAudioClass::Set_Reverb_Enabled (bool onoff)
+{
+	if (_ReverbEnabled == onoff) {
+		return;
+	}
+
+	_ReverbEnabled = onoff;
+	if (_theInstance != nullptr) {
+		_theInstance->On_Reverb_Settings_Changed ();
+	}
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Is_Reverb_Enabled
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+bool
+WWAudioClass::Is_Reverb_Enabled (void)
+{
+	const int env = Get_Env_Toggle ("OPENW3D_REVERB");
+	return (env >= 0) ? (env == 1) : _ReverbEnabled;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//	Set_Reverb_Environment
+//
+////////////////////////////////////////////////////////////////////////////////////////////////
+void
+WWAudioClass::Set_Reverb_Environment (REVERB_ENVIRONMENT env)
+{
+	if (env < REVERB_ENV_OUTDOOR || env >= REVERB_ENV_COUNT) {
+		env = REVERB_ENV_OUTDOOR;
+	}
+
+	if (_ReverbEnvironment == env) {
+		return;
+	}
+
+	_ReverbEnvironment = env;
+	if (_theInstance != nullptr) {
+		_theInstance->On_Reverb_Settings_Changed ();
+	}
 }
 
 

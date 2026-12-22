@@ -137,6 +137,25 @@ void 	TextDisplayGameModeClass::Shutdown()
 }
 
 /*
+** OpenW3D: after a live resolution change, refresh the renderers' screen mapping and
+** force the cached text to be rebuilt.
+*/
+void	TextDisplayGameModeClass::Update_Screen_Size( void )
+{
+	if ( Display != nullptr ) {
+		Display->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+	if ( VerboseDisplay != nullptr ) {
+		VerboseDisplay->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+	if ( StatisticsDisplay != nullptr ) {
+		StatisticsDisplay->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	}
+	TextChanged = true;
+	VerboseTextChanged = true;
+}
+
+/*
 **
 */
 void TextDisplayGameModeClass::Load_Registry_Keys(void)

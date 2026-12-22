@@ -1,0 +1,279 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Ray traced reflections (OPENW3D_RT_REFLECTIONS) of the surfaces the scene flags as reflective:
+//   water    large flat animated-UV planes: Fresnel blend towards the reflection (with a light ripple);
+//   env      materials with an environment-map pass: that pass is not drawn, the reflection is added;
+//   glossy   the material pass (texture names): metal and polished floors, Schlick Fresnel with a
+//            per-class F0, the ray jittered by a small roughness; metal tints what it reflects.
+//            With OPENW3D_RT_MATERIALS, generated per-texture roughness / metalness / AO replace the
+//            class constants (see rt_common.glsl RT_SURFACE_MATERIAL).
+// One mirror ray per reflective pixel. Its hit is shaded
+//   - from the frame itself where the hit is visible on screen (exact lighting, effects, everything);
+//   - else from the hit's material: stage 0 texture x vertex colour (baked lighting), lit by the sun
+//     for dynamically lit surfaces;
+//   - misses take the sky from the screen (the projected direction, or the nearest sky above it);
+//     where no sky is visible, the fog colour (the haze the sky fades into), else the pixel keeps its colour.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = time (s)
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid
+	vec4 params;		// x = strength, y = debug view (-1: water done by rt_water), z = fog colour (D3DCOLOR bits), w = 1 if fog is on
+} pc;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+// Pixel position of a world point (w <= 0: behind the camera).
+vec3 project(mat4 vp, vec4 world)
+{
+	vec4 clip = vp * world;
+	if (clip.w <= 1e-5) {
+		return vec3(-1.0, -1.0, -1.0);
+	}
+	vec2 ndc = clip.xy / clip.w;
+	return vec3((ndc.x + 1.0) * 0.5 * pc.render.x + pc.render.z, (1.0 - ndc.y) * 0.5 * pc.render.y + pc.render.w, 1.0);
+}
+
+bool on_screen(vec2 p)
+{
+	return p.x >= 0.0 && p.y >= 0.0 && p.x < pc.render.x && p.y < pc.render.y;
+}
+
+// Sky colour towards 'direction' from the screen: at its projection, or the nearest sky pixel above it.
+bool sky_from_screen(mat4 vp, vec3 direction, out vec3 color)
+{
+	vec3 s = project(vp, vec4(direction, 0.0));
+	if (s.z < 0.0) {
+		return false;
+	}
+	vec2 p = clamp(s.xy, vec2(0.0), pc.render.xy - 1.0);
+	for (int i = 0; i < 12; ++i) {
+		ivec2 q = ivec2(p);
+		if (texelFetch(scene_depth, q, 0).r >= 1.0) {
+			color = texelFetch(scene_color, q, 0).rgb;
+			return true;
+		}
+		if (p.y <= 0.0) {
+			break;
+		}
+		p.y = max(p.y - pc.render.y * 0.06, 0.0);
+	}
+	return false;
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	bool debug = pc.params.y > 0.5;
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0) {
+		imageStore(result, p, debug ? vec4(color.rgb * 0.25, 1.0) : color);
+		return;
+	}
+	vec3 world = world_at(vec2(p), depth);
+	vec3 to_surface = world - pc.eye.xyz;
+	float distance = length(to_surface);
+	vec3 view_dir = to_surface / max(distance, 1e-4);
+
+	// Primary ray: is this a reflective surface?
+	rayQueryEXT query;
+	rayQueryInitializeEXT(query, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_SEEN, pc.eye.xyz, 0.01, view_dir, distance * 1.05 + 0.5);
+	RT_PROCEED(query)
+	uint reflect_kind = 0u;
+	uint surface = 0u;
+	// OPENW3D_RT_MATERIALS: generated roughness / metalness / AO (rt_common.glsl RT_SURFACE_MATERIAL)
+	bool have_material = false;
+	float mat_roughness = 0.0, mat_metalness = 0.0, mat_ao = 1.0;
+	vec3 normal = vec3(0.0, 0.0, 1.0);
+	if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+		float t = rayQueryGetIntersectionTEXT(query, true);
+		int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+		if (abs(t - distance) <= distance * 0.02 + 0.05 && material_index >= 0) {
+			RtMaterial m = rt_materials[material_index];
+			reflect_kind = m.reflect;
+			if (reflect_kind == RT_REFLECT_WATER && pc.params.y < -0.5) {
+				reflect_kind = 0u;		// the water pass (rt_water.comp) has done it
+			}
+			surface = m.surface;
+			have_material = rt_surface_material(surface, mat_roughness, mat_metalness, mat_ao);
+			surface &= RT_SURFACE_CLASS_MASK;
+			if (reflect_kind != 0u) {
+				uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+				mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+				normal = normalize(transpose(inverse(mat3(to_world))) * rt_object_normal(m, tri));
+				if (dot(normal, view_dir) > 0.0) {
+					normal = -normal;
+				}
+			}
+		}
+	}
+	if (reflect_kind == 0u) {
+		imageStore(result, p, debug ? vec4(color.rgb * 0.25, 1.0) : color);
+		return;
+	}
+
+	vec3 geometric = normal;
+	if (reflect_kind == RT_REFLECT_WATER) {
+		// Light ripple: a few travelling waves, fading with distance (no sub-pixel shimmer).
+		float time = pc.eye.w;
+		vec2 x = world.xy;
+		float amplitude = 0.035 / (1.0 + distance * 0.03);
+		vec2 slope = vec2(cos(x.x * 0.9 + x.y * 0.3 + time * 1.4) + 0.6 * cos(x.x * 2.3 - x.y * 1.7 + time * 2.3),
+						  cos(x.y * 1.1 - x.x * 0.4 + time * 1.1) + 0.6 * cos(x.y * 2.9 + x.x * 1.3 - time * 2.7));
+		normal = normalize(normal + vec3(slope * amplitude, 0.0));
+	}
+	if (reflect_kind == RT_REFLECT_GLOSSY) {
+		// Roughness: the normal tilted at random within a small cone (per pixel; a new pattern each
+		// frame only matters with a temporal upscaler, which averages it).
+		float roughness = surface == RT_SURFACE_METAL ? 0.16 : (surface == RT_SURFACE_POLISHED ? 0.05 : 0.02);
+		if (have_material) {
+			roughness = 0.25 * mat_roughness * mat_roughness;	// cone radius: 0.3 -> 0.02, 0.6 -> 0.09
+		}
+		uint h = uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ floatBitsToUint(pc.eye.w) * 83492791u;
+		h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+		vec2 r = vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+		vec3 t = normalize(abs(normal.z) < 0.9 ? cross(normal, vec3(0, 0, 1)) : cross(normal, vec3(1, 0, 0)));
+		vec3 b = cross(normal, t);
+		float radius = sqrt(r.x) * roughness;
+		normal = normalize(normal + (t * cos(r.y * 6.2831853) + b * sin(r.y * 6.2831853)) * radius);
+	}
+	vec3 direction = reflect(view_dir, normal);
+	if (dot(direction, geometric) < 0.02) {
+		direction = normalize(direction + geometric * (0.02 - dot(direction, geometric)));
+	}
+	vec3 origin = world + geometric * (0.02 + distance * 0.002);
+
+	mat4 vp = inverse(pc.inverse_vp);
+	vec3 reflection = vec3(0.0);
+	bool have = false;
+	float travelled = 0.0;		// to what is reflected
+	vec3 source = vec3(1.0, 0.0, 0.0);	// debug: red = nothing found
+	rayQueryEXT ray;
+	rayQueryInitializeEXT(ray, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_CASTS, origin, 0.01, direction, 2000.0);
+	RT_PROCEED(ray)
+	if (rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+		float t = rayQueryGetIntersectionTEXT(ray, true);
+		travelled = t;
+		vec3 hit = origin + direction * t;
+		// Visible on screen? Then the frame has its exact colour.
+		vec3 s = project(vp, vec4(hit, 1.0));
+		if (s.z > 0.0 && on_screen(s.xy)) {
+			ivec2 q = ivec2(s.xy);
+			float d = texelFetch(scene_depth, q, 0).r;
+			if (d < 1.0 && length(world_at(vec2(q), d) - hit) <= length(hit - pc.eye.xyz) * 0.02 + 0.1) {
+				reflection = texelFetch(scene_color, q, 0).rgb;
+				have = true;
+				source = vec3(0.0, 1.0, 0.0);
+			}
+		}
+		if (!have) {
+			int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true));
+			vec3 albedo = vec3(0.5);
+			float light = 0.75;
+			if (material_index >= 0) {
+				RtMaterial m = rt_materials[material_index];
+				uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(ray, true));
+				vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(ray, true));
+				float lod = log2(max((distance + t) * 100.0 / pc.render.y, 1.0));
+				vec4 texel = (m.flags & RT_MATERIAL_UV) != 0u ?
+					textureLod(rt_textures[nonuniformEXT(m.texture)], rt_uv(m, tri, w), lod) :
+					textureLod(rt_textures[nonuniformEXT(m.texture)], vec2(0.5), 16.0);	// no UVs: its average
+				albedo = texel.rgb;
+				bool dynamic_lit = (m.flags & RT_MATERIAL_DYNAMIC) != 0u;
+				if ((m.flags & RT_MATERIAL_COLOR) != 0u && !dynamic_lit) {
+					albedo *= rt_color(m, tri, w).rgb;	// prelit: the vertex colour is the baked lighting
+					light = 1.0;
+				} else {
+					mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(ray, true);
+					vec3 n = normalize(transpose(inverse(mat3(to_world))) * rt_object_normal(m, tri));
+					if (dot(n, direction) > 0.0) {
+						n = -n;
+					}
+					light = pc.sun.w > 0.5 ? 0.45 + 0.6 * max(dot(n, pc.sun.xyz), 0.0) : 0.75;
+				}
+			}
+			reflection = albedo * light;
+			have = true;
+			source = vec3(1.0, 0.6, 0.0);
+		}
+	} else if (sky_from_screen(vp, direction, reflection)) {
+		have = true;
+		source = vec3(0.2, 0.4, 1.0);
+	} else if (pc.params.w > 0.5) {
+		reflection = unpackUnorm4x8(floatBitsToUint(pc.params.z)).zyx;
+		have = true;
+		source = vec3(0.0, 0.9, 0.9);
+	}
+
+	if (debug) {
+		vec3 base = reflect_kind == RT_REFLECT_WATER ? vec3(0.2, 0.2, 0.2) : (reflect_kind == RT_REFLECT_GLOSSY ? vec3(0.0, 0.3, 0.35) : vec3(0.35, 0.0, 0.35));
+		imageStore(result, p, vec4(mix(base, source, 0.75) * (0.4 + 0.6 * dot(color.rgb, vec3(0.33))), 1.0));
+		return;
+	}
+	if (!have) {
+		imageStore(result, p, color);
+		return;
+	}
+	float cosine = clamp(dot(-view_dir, normal), 0.0, 1.0);
+	float fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
+	float strength = pc.params.x;
+	// A reflection much brighter than a dark surface reads as a mirror: dark surfaces get less of it.
+	float dark = mix(0.35, 1.0, smoothstep(0.02, 0.25, dot(color.rgb, vec3(0.299, 0.587, 0.114))));
+	if (reflect_kind == RT_REFLECT_WATER) {
+		float weight = clamp(strength * mix(0.15, 0.85, fresnel), 0.0, 0.8);	// water keeps some of its own colour
+		color.rgb = mix(color.rgb, reflection, weight);
+	} else if (reflect_kind == RT_REFLECT_GLOSSY) {
+		// Schlick with the class's F0; metal reflects tinted by its own colour.
+		float f0 = surface == RT_SURFACE_METAL ? 0.14 : (surface == RT_SURFACE_GLASS ? 0.06 : 0.03);
+		float limit = surface == RT_SURFACE_METAL ? 0.2 : (surface == RT_SURFACE_GLASS ? 0.3 : 0.16);
+		float tint_amount = surface == RT_SURFACE_METAL ? 0.6 : 0.0;
+		float occlusion = 1.0;
+		if (have_material) {
+			// Generated material: F0 and tint follow metalness, rougher surfaces reflect less,
+			// cavities (AO) occlude their reflection.
+			f0 = mix(0.03, 0.14, mat_metalness);
+			limit = mix(0.16, 0.2, mat_metalness) * clamp(1.4 - mat_roughness, 0.4, 1.0);
+			tint_amount = 0.6 * mat_metalness;
+			occlusion = mat_ao;
+		}
+		float f = f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
+		float weight = occlusion * clamp(strength * f, 0.0, limit) / (1.0 + distance * 0.01);
+		if (surface != RT_SURFACE_GLASS) {
+			weight *= dark / (1.0 + travelled * 0.12);	// brushed, worn: only what is close shows
+		} else {
+			// Windows keep the sky (travelled = 0); wired glass panels (tunnel ceilings) must not mirror the room.
+			weight *= mix(dark, 1.0, 0.4) / (1.0 + travelled * 0.12);
+		}
+		vec3 tint = vec3(1.0);
+		if (tint_amount > 0.0) {
+			tint = mix(vec3(1.0), color.rgb / max(max(color.r, max(color.g, color.b)), 0.05), tint_amount);
+		}
+		color.rgb = mix(color.rgb, reflection * tint, weight);
+	} else {
+		color.rgb += reflection * clamp(strength * mix(0.12, 0.3, fresnel), 0.0, 1.0) * dark;
+	}
+	imageStore(result, p, color);
+}

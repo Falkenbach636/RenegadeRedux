@@ -79,6 +79,14 @@ class TextureClass;
 class DecalMeshClass : public RefCountClass
 {
 public:
+	// OpenW3D: lit decals. Decals on prelit meshes take the baked vertex lighting of the surface under them
+	// (instead of full brightness). Set before the level's decals are created.
+	static void		Set_Lit_Decals(bool onoff)	{ LitDecals = onoff; }
+	static bool		Are_Decals_Lit(void)			{ return LitDecals; }
+protected:
+	static bool		LitDecals;
+
+public:
 
 	DecalMeshClass(MeshClass * parent,DecalSystemClass * system);
 	virtual ~DecalMeshClass(void);
@@ -156,6 +164,7 @@ protected:
 	*/
 	SimpleDynVecClass<Vector3>							Verts;
 	SimpleDynVecClass<Vector3>							VertNorms;
+	SimpleDynVecClass<unsigned>						VertColors;		// lit decals: the parent's vertex lighting (D3DCOLOR)
 
 	/*
 	** Materials
@@ -171,10 +180,10 @@ protected:
 	struct DecalStruct
 	{
 		uint32	DecalID;
-		uint16	VertexStartIndex;
-		uint16	VertexCount;
-		uint16	FaceStartIndex;
-		uint16	FaceCount;
+		uint32	VertexStartIndex;
+		uint32	VertexCount;
+		uint32	FaceStartIndex;
+		uint32	FaceCount;
 	};
 
 	SimpleDynVecClass<DecalStruct>					Decals;
@@ -235,10 +244,10 @@ protected:
 	struct DecalStruct
 	{
 		uint32	DecalID;
-		uint16	VertexStartIndex;
-		uint16	VertexCount;
-		uint16	FaceStartIndex;
-		uint16	FaceCount;
+		uint32	VertexStartIndex;
+		uint32	VertexCount;
+		uint32	FaceStartIndex;
+		uint32	FaceCount;
 	};
 
 	SimpleDynVecClass<DecalStruct>					Decals;

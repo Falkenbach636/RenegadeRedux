@@ -82,6 +82,8 @@ class		TimeManager	{
 
 public:
 	// Get the elapsed time this frame (technicaly last frame) in either Ticks or Seconds
+	// OpenW3D: frame limiter (0 = off).
+	static	void			Set_Max_Fps( float fps );
 	static	float			Get_Frame_Seconds( void )			{ return FrameSeconds; }
 	static	float			Get_Frame_Real_Seconds( void )	{ return RealFrameSeconds; }
 	static	int			Get_Frame_Ticks( void )				{ return FrameTicks; }
@@ -100,6 +102,11 @@ public:
 	static	void	Update( void );
 
 	static	void	Set_Time_Scale( float scale )							{ TimeScale = scale; }
+
+	// Forces every frame to advance game time by exactly 'ticks' (0 freezes time).
+	// Pass a negative value to return to real-time stepping. Used by the render capture harness.
+	static	void	Set_Fixed_Frame_Ticks( int ticks )					{ FixedFrameTicks = ticks; }
+	static	int	Get_Fixed_Frame_Ticks( void )							{ return FixedFrameTicks; }
 	static	void	Reset(void);
 
 	static	FrameTimeHistogramClass& Peek_Frame_Time_Histogram();
@@ -109,6 +116,7 @@ private:
 	static	int			RealFrameTicks;	// ticks this frame
 	static	int			LastTicks;		   // Last game ticks
 	static	float			TimeScale;			// Allow animation smoothing
+	static	int			FixedFrameTicks;	// <0: off, otherwise ticks per frame
 	static	float			TotalSeconds;
 	static	float			FrameSeconds;
 	static	float			RealFrameSeconds;

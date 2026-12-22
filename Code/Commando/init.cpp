@@ -36,6 +36,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "init.h"
+#include "rendercapture.h"
 #include "debug.h"
 #include "wwmath.h"
 #include "ww3d.h"
@@ -794,7 +795,8 @@ bool Game_Init(void)
 	default:
 		WWDEBUG_SAY(("WW3D::Init Failed!\r\n"));
 		::Show_Message_Box(MESSAGEBOX_BUTTONS_OK | MESSAGEBOX_SEVERITY_ERROR,
-			"DirectX 9.0 or later is required to play C&C:Renegade.",
+			"Renegade needs a graphics card and driver with Vulkan 1.3.\n\n"
+			"Please install the latest driver for your graphics card. Details are in _vulkan.log in the game folder.",
 			"Renegade Graphics Initialization Error.");
 		return false;
 	}
@@ -807,6 +809,10 @@ bool Game_Init(void)
 	} else {
 		if ( WW3D::Registry_Load_Render_Device( APPLICATION_SUB_KEY_NAME_RENDER, true ) != WW3D_ERROR_OK ) {
 			WWDEBUG_SAY(("WW3D::Registry_Load_Render_Device Failed!\r\n"));
+			::Show_Message_Box(MESSAGEBOX_BUTTONS_OK | MESSAGEBOX_SEVERITY_ERROR,
+				"The Vulkan renderer could not be started.\n\n"
+				"Please install the latest driver for your graphics card. Details are in _vulkan.log in the game folder.",
+				"Renegade Graphics Initialization Error.");
 			return false;
 		}
 
@@ -822,7 +828,8 @@ bool Game_Init(void)
 		}
 		ConsoleBox.Init();
 	} else {
-		::ShowWindow( MainWindow, SW_SHOW );	// show the (initially hidden) window
+		// Capture/test runs must not take focus (or the mouse) from the user's desktop.
+		::ShowWindow( MainWindow, RenderCaptureClass::Is_Enabled() ? SW_SHOWNOACTIVATE : SW_SHOW );	// show the (initially hidden) window
 	}
 
 	// Clear screen

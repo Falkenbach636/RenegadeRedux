@@ -241,6 +241,9 @@ public:
 
 	virtual void		Set_Player_Type(int type) override;
 
+	// OpenW3D: a vehicle model with see-through windows and seats (it has a V_DRIVERSEAT mesh).
+	bool				Has_Visible_Cabin( void ) const				{ return CabinSeatBone > 0; }
+
 	//
 	// Phys Observer support
 	//
@@ -281,6 +284,17 @@ private:
 
 	bool					HUDPokableIndicatorEnabled;
 	bool					IsInnateConversationsEnabled;
+
+	// OpenW3D: stand-in driver. Mission and cutscene vehicles mostly drive with nobody inside, which the
+	// original's black windows hid. Cosmetic only (no game object); not saved.
+	void					Update_Cabin_Driver( void );
+	void					Remove_Cabin_Driver( void );
+	const RenderObjClass *	CabinModel;			// the model CabinSeatBone belongs to (compared only)
+	int						CabinSeatBone;
+	RenderObjClass *		CabinDriver;
+	Vector3					CabinLastPos;
+	float					CabinIdle;
+	bool					CabinDriven;
 };
 
 

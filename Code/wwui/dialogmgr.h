@@ -47,6 +47,9 @@
 #include "bittype.h"
 #include "wwuiinput.h"
 
+// OpenW3D: menu diagnostics (_menu.log next to the game: menu open/close, Escape, mouse buttons, focus).
+void WWUI_Menu_Trace (const char *format, ...);
+
 
 ////////////////////////////////////////////////////////////////
 //	Forward declarations

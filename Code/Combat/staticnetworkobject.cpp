@@ -249,6 +249,11 @@ StaticNetworkObjectClass::Generate_Static_Network_Objects (void)
 	//
 	for (iterator.First (); iterator.Is_Done () == false; iterator.Next ()) {
 		StaticAnimPhysClass *phys_obj = (StaticAnimPhysClass *)iterator.Peek_Obj ();
+		// Parts the game adds by itself (BuildingGameObj::Add_Missing_Terminal_Screen) have no ID from the level
+		// editor: only for show, every client has its own.
+		if (phys_obj != nullptr && phys_obj->Get_ID () == 0 && phys_obj->Is_Dont_Save_Enabled ()) {
+			continue;
+		}
 		if (phys_obj != nullptr) {
 
 			//

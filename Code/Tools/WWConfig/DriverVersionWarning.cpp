@@ -153,7 +153,7 @@ void CheckDriverVersion()
 	int disabled=render_registry.Get_Int( "DriverVersionCheckDisabled" );
 	if (disabled>=87) return;
 
-	IDirect3D9* d3d=nullptr;
+	RhiInterface* d3d=nullptr;
 	D3DCAPS9 tmp_caps;
 	const D3DCAPS9* d3dcaps=nullptr;
 	D3DADAPTER_IDENTIFIER9 adapter_id;
@@ -168,7 +168,7 @@ void CheckDriverVersion()
 	else {
 		// Init D3D
 		Init_D3D_To_WW3_Conversion();
-		d3d=Direct3DCreate9(D3D_SDK_VERSION);		// TODO: handle failure cases...
+		d3d=Rhi_Create_Interface();		// TODO: handle failure cases...
 		if (!d3d) {
 			return;
 		}

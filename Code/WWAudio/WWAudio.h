@@ -176,6 +176,19 @@ public:
 		PAGE_COUNT
 	} SOUND_PAGE;
 
+	//
+	//	Acoustic environment used by the optional environmental reverb.
+	// Only 3D (positional) sounds are sent to the reverb.
+	//
+	typedef enum
+	{
+		REVERB_ENV_OUTDOOR		= 0,
+		REVERB_ENV_INDOOR_SMALL,
+		REVERB_ENV_INDOOR_LARGE,
+		REVERB_ENV_TUNNEL,
+		REVERB_ENV_COUNT
+	} REVERB_ENVIRONMENT;
+
 	//////////////////////////////////////////////////////////////////////
 	//	Friend classes
 	//////////////////////////////////////////////////////////////////////
@@ -194,6 +207,25 @@ public:
 	//////////////////////////////////////////////////////////////////////
 	static WWAudioClass *	Get_Instance (void)		{ return _theInstance; }
 	static WWAudioClass * Create_Instance(bool lite = false); // Implemented in derived class cpp.
+
+	//////////////////////////////////////////////////////////////////////
+	//	Optional spatial enhancements (OpenAL backend only, both off by default).
+	//
+	//	Set_Headphone_Mode - true requests HRTF (binaural headphone audio),
+	//		false explicitly disables it.  Until this is called, HRTF follows
+	//		the speaker type (W3D_3D_HEADPHONE) exactly as before.
+	//	Set_Reverb_Enabled - toggles environmental reverb on 3D sounds.
+	//	Set_Reverb_Environment - selects the reverb preset; changes cross-fade.
+	//
+	//	The environment variables OPENW3D_HRTF=0/1 and OPENW3D_REVERB=0/1
+	// override whatever is set through this API.
+	//////////////////////////////////////////////////////////////////////
+	static void						Set_Headphone_Mode (bool onoff);
+	static bool						Is_Headphone_Mode (void);
+	static void						Set_Reverb_Enabled (bool onoff);
+	static bool						Is_Reverb_Enabled (void);
+	static void						Set_Reverb_Environment (REVERB_ENVIRONMENT env);
+	static REVERB_ENVIRONMENT	Get_Reverb_Environment (void)		{ return _ReverbEnvironment; }
 
 	//////////////////////////////////////////////////////////////////////
 	//	Initialization methods
@@ -531,6 +563,26 @@ protected:
 	//	Static member data
 	//////////////////////////////////////////////////////////////////////
 	static WWAudioClass *						_theInstance;
+
+	//	Optional spatial enhancement settings (see Set_Headphone_Mode etc.)
+	static int										_HeadphoneMode;	// -1 = not set (legacy speaker-type behaviour), 0 = off, 1 = on
+	static bool										_ReverbEnabled;
+	static REVERB_ENVIRONMENT					_ReverbEnvironment;
+
+	//	Returns -1 when the variable is not set, otherwise 0 or 1.
+	static int						Get_Env_Toggle (const char *name);
+
+	//	Effective headphone setting after the environment override: -1, 0 or 1.
+	static int						Get_Headphone_Mode_Setting (void);
+
+	//	Backend hooks for the optional spatial enhancements (no-ops by default).
+	virtual void					On_Headphone_Mode_Changed (void)						{ }
+	virtual void					On_Reverb_Settings_Changed (void)					{ }
+	virtual void					Update_Environment_Effects (unsigned int /* milliseconds */)	{ }
+public:
+	// Test captures: a one-line summary of the backend's state (empty if not supported).
+	virtual void					Debug_Describe (char *text, int size)	{ if (size > 0) text[0] = 0; }
+protected:
 
 	// Callback lists
 	AudioCallbackListClass<LPFNEOSCALLBACK>	m_EOSCallbackList;

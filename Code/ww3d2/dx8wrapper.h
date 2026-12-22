@@ -45,7 +45,7 @@
 
 #include "always.h"
 #include "dllist.h"
-#include <d3d9.h>
+#include "rhi/rhi.h"
 #include "matrix4.h"
 #include "statistics.h"
 #include "wwstring.h"
@@ -68,6 +68,7 @@
 #define	VALUE_NAME_RENDER_DEVICE_HEIGHT				"Height"
 #define	VALUE_NAME_RENDER_DEVICE_DEPTH				"Depth"
 #define	VALUE_NAME_RENDER_DEVICE_WINDOWED			"Windowed"
+#define	VALUE_NAME_RENDER_DEVICE_BORDERLESS			"Borderless"	// OpenW3D: with Windowed=0, a borderless window instead of fullscreen
 #define	VALUE_NAME_RENDER_DEVICE_TEXTURE_DEPTH		"TextureDepth"
 
 const unsigned MAX_TEXTURE_STAGES=2;
@@ -138,12 +139,12 @@ struct RenderStateStruct
 	Matrix4 view;
 	unsigned vertex_buffer_type;
 	unsigned index_buffer_type;
-	unsigned short vba_offset;
-	unsigned short vba_count;
-	unsigned short iba_offset;
+	unsigned int vba_offset;
+	unsigned int vba_count;
+	unsigned int iba_offset;
 	VertexBufferClass* vertex_buffer;
 	IndexBufferClass* index_buffer;
-	unsigned short index_base_offset;
+	unsigned int index_base_offset;
 
 	RenderStateStruct();
 	~RenderStateStruct();
@@ -187,17 +188,17 @@ class DX8Wrapper
 
 	static void Draw_Sorting_IB_VB(
 		unsigned primitive_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 
 	static void Draw(
 		unsigned primitive_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index=0,
-		unsigned short vertex_count=0);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index=0,
+		unsigned int vertex_count=0);
 
 public:
 
@@ -220,6 +221,12 @@ public:
 	static void Begin_Scene(void);
 	static void End_Scene(bool flip_frame = true);
 
+	// Frame capture for automated renderer comparison: the next presented frame's back buffer
+	// is written to 'tga_path' (24-bit uncompressed TGA) right before Present. Backend-neutral API.
+	static void Request_Frame_Capture(const char *tga_path);
+	static bool Is_Frame_Capture_Pending(void);
+	static bool Get_Last_Frame_Capture_Succeeded(void);
+
 	// Flip until the primary buffer is visible.
 	static void Flip_To_Primary(void);
 
@@ -229,8 +236,8 @@ public:
 
 	static void Set_Vertex_Buffer(const VertexBufferClass* vb);
 	static void Set_Vertex_Buffer(const DynamicVBAccessClass& vba);
-	static void Set_Index_Buffer(const IndexBufferClass* ib,unsigned short index_base_offset);
-	static void Set_Index_Buffer(const DynamicIBAccessClass& iba,unsigned short index_base_offset);
+	static void Set_Index_Buffer(const IndexBufferClass* ib,unsigned int index_base_offset);
+	static void Set_Index_Buffer(const DynamicIBAccessClass& iba,unsigned int index_base_offset);
 	static void Set_Index_Buffer_Index_Offset(unsigned offset);
 
 	static void Get_Render_State(RenderStateStruct& state);
@@ -266,7 +273,7 @@ public:
 	static void Set_DX8_Texture_Stage_State(unsigned stage, D3DTEXTURESTAGESTATETYPE state, unsigned value);
 	static void Set_DX8_N_Patch_Mode(float segments);
 	static void Set_DX8_Texture_Sampler_State(unsigned sampler, D3DSAMPLERSTATETYPE state, unsigned value);
-	static void Set_DX8_Texture(unsigned int stage, IDirect3DBaseTexture9* texture);
+	static void Set_DX8_Texture(unsigned int stage, RhiBaseTexture* texture);
 	static void Set_Light_Environment(LightEnvironmentClass* light_env);
 	static void Set_Fog(bool enable, const Vector3 &color, float start, float end);
 
@@ -286,49 +293,49 @@ public:
 
 	static void Draw_Triangles(
 		unsigned buffer_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 	static void Draw_Triangles(
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 	static void Draw_Strip(
-		unsigned short start_index,
-		unsigned short index_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int index_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 
 	/*
 	** Resources
 	*/
-	static IDirect3DTexture9 * _Create_DX8_Texture(
+	static RhiTexture * _Create_DX8_Texture(
 		unsigned int width,
 		unsigned int height,
 		WW3DFormat format,
 		TextureClass::MipCountType mip_level_count,
 		D3DPOOL pool=D3DPOOL_MANAGED,
 		bool rendertarget=false);
-	static IDirect3DTexture9 * _Create_DX8_Texture(const char *filename, TextureClass::MipCountType mip_level_count);
-	static IDirect3DTexture9 * _Create_DX8_Texture(IDirect3DSurface9 *surface, TextureClass::MipCountType mip_level_count);
+	static RhiTexture * _Create_DX8_Texture(const char *filename, TextureClass::MipCountType mip_level_count);
+	static RhiTexture * _Create_DX8_Texture(RhiSurface *surface, TextureClass::MipCountType mip_level_count);
 
-	static IDirect3DSurface9 * _Create_DX8_Surface(unsigned int width, unsigned int height, D3DPOOL pool, WW3DFormat format);
-	static IDirect3DSurface9 * _Create_DX8_Surface(const char *filename);
-	static IDirect3DSurface9 * _Get_DX8_Front_Buffer();
+	static RhiSurface * _Create_DX8_Surface(unsigned int width, unsigned int height, D3DPOOL pool, WW3DFormat format);
+	static RhiSurface * _Create_DX8_Surface(const char *filename);
+	static RhiSurface * _Get_DX8_Front_Buffer();
 	static SurfaceClass * _Get_DX8_Back_Buffer(unsigned int num=0);
 
 	static void _Copy_DX8_Rects(
-			IDirect3DSurface9* pSourceSurface,
+			RhiSurface* pSourceSurface,
 			CONST RECT* pSourceRectsArray,
 			UINT cRects,
-			IDirect3DSurface9* pDestinationSurface,
+			RhiSurface* pDestinationSurface,
 			CONST POINT* pDestPointsArray
 	);
 	static void _Read_Texture(
-			IDirect3DSurface9* pSourceSurface,
-			IDirect3DSurface9* pDestinationSurface
+			RhiSurface* pSourceSurface,
+			RhiSurface* pDestinationSurface
 	);
 
 	static void _Update_Texture(TextureClass *system, TextureClass *video);
@@ -386,10 +393,10 @@ public:
 	**
 	**	swap_chain_ptr->Present (nullptr, nullptr, nullptr, nullptr);
 	**
-	**	DX8Wrapper::Set_Render_Target ((IDirect3DSurface9 *)nullptr);
+	**	DX8Wrapper::Set_Render_Target ((RhiSurface *)nullptr);
 	**
 	*/
-	static IDirect3DSwapChain9 *	Create_Additional_Swap_Chain (HWND render_window);
+	static RhiSwapChain *	Create_Additional_Swap_Chain (HWND render_window);
 
 	/*
 	** Render target interface. If render target format is WW3D_FORMAT_UNKNOWN, current display format is used.
@@ -397,12 +404,63 @@ public:
 	static TextureClass *	Create_Render_Target (int width, int height, WW3DFormat format);
 
 	static void					Set_Render_Target (TextureClass * texture);
-	static void					Set_Render_Target (IDirect3DSurface9 *render_target, bool use_default_depth_buffer = false);
-	static void					Set_Render_Target (IDirect3DSwapChain9 *swap_chain);
+	static void					Set_Render_Target (RhiSurface *render_target, bool use_default_depth_buffer = false);
+	static void					Set_Render_Target (RhiSwapChain *swap_chain);
 	static bool					Is_Render_To_Texture(void) { return IsRenderToTexture; }
 
-	static IDirect3DDevice9* _Get_D3D_Device8() { return D3DDevice; }
-	static IDirect3D9* _Get_D3D8() { return D3DInterface; }
+	static RhiDevice* _Get_D3D_Device8() { return D3DDevice; }
+	// Marks the 3D world pass of the frame (see RhiDevice::SetRenderPhase).
+	static void Set_Render_Phase(RhiRenderPhase phase) { if (D3DDevice) D3DDevice->SetRenderPhase(phase); }
+	// Reports the current view/projection as the world pass's main camera (see RhiDevice::SetWorldCamera).
+	// Call it right after the main camera's Apply(): later draws (the first-person weapon) set their own.
+	// The view is taken from the wrapper state, which reaches the device only at the next draw.
+	static void Set_World_Camera_From_Current(void)
+	{
+		if (D3DDevice) {
+			D3DMATRIX view, projection;
+			view = *reinterpret_cast<const D3DMATRIX *>(&render_state.view);
+			D3DDevice->GetTransform(D3DTS_PROJECTION, &projection);
+			D3DDevice->SetWorldCamera(view, projection);
+		}
+	}
+	// Per-object motion vectors (see RhiDevice::SetMotionObject). nullptr = static geometry.
+	static void Set_Motion_Object(const void *key, const Matrix3D *transform)
+	{
+		if (D3DDevice) {
+			if (key != nullptr && transform != nullptr) {
+				Matrix4 m(*transform);
+				m = m.Transpose();
+				D3DDevice->SetMotionObject(key, reinterpret_cast<const D3DMATRIX *>(&m));
+			} else {
+				D3DDevice->SetMotionObject(nullptr, nullptr);
+			}
+		}
+	}
+	// Per-vertex motion for the bound dynamic vertex buffer (see RhiDevice::SetVertexMotion).
+	static void Set_Vertex_Motion(const Vector3 *deltas, unsigned count)
+	{
+		if (D3DDevice) {
+			D3DDevice->SetVertexMotion(render_state.vba_offset, deltas ? count : 0, reinterpret_cast<const float *>(deltas));
+		}
+	}
+	// The scene's sun for ray traced shadows (see RhiDevice::SetSunLight); nullptr = no sun.
+	static void Set_Sun_Light(const Vector3 *toward_sun)
+	{
+		if (D3DDevice) {
+			D3DDevice->SetSunLight(toward_sun ? &toward_sun->X : nullptr);
+		}
+	}
+	// The file a texture was loaded from (see RhiDevice::SetTextureName).
+	static void Set_Texture_Name(RhiBaseTexture *texture, const char *name) { if (D3DDevice && texture) D3DDevice->SetTextureName(texture, name); }
+	// The level's lights that are on (see RhiDevice::SetSceneLights).
+	static void Set_Scene_Lights(unsigned count, const RhiLightSource *lights) { if (D3DDevice) D3DDevice->SetSceneLights(count, lights); }
+	static void Set_Dynamic_Lights(unsigned count, const RhiLightSource *lights) { if (D3DDevice) D3DDevice->SetDynamicLights(count, lights); }
+	static void Set_Sun_Color(const Vector3 &rgb) { if (D3DDevice) { const float c[3] = { rgb.X, rgb.Y, rgb.Z }; D3DDevice->SetSunColor(c); } }
+	// Lighting class of the following draws (see RhiDevice::SetDrawLighting).
+	static void Set_Draw_Lighting(RhiDrawLighting lighting) { if (D3DDevice) D3DDevice->SetDrawLighting(lighting); }
+	static void Set_Trace_Mode(RhiTraceMode mode) { if (D3DDevice) D3DDevice->SetTraceMode(mode); }
+	static bool Has_Ray_Traced_Shadows(void) { return D3DDevice != nullptr && D3DDevice->HasRayTracedShadows(); }
+	static RhiInterface* _Get_D3D8() { return D3DInterface; }
 
 	static const DX8Caps*	Get_Current_Caps() { WWASSERT(CurrentCaps); return CurrentCaps; }
 
@@ -473,6 +531,18 @@ protected:
 	static bool Registry_Save_Render_Device( const char *sub_key, int device, int width, int height, int depth, bool windowed, int texture_depth);
 	static bool Registry_Load_Render_Device( const char * sub_key, char *device, int device_len, int &width, int &height, int &depth, int &windowed, int &texture_depth);
 	static bool Is_Windowed(void) { return IsWindowed; }
+public:
+	// OpenW3D: display modes. Windowed: a window with a frame, the size of the resolution. Borderless:
+	// a frameless window covering the monitor, the back buffer scaled to it (desktop mode unchanged).
+	// Fullscreen: the monitor is switched to the resolution (D3D9 exclusive fullscreen; Vulkan changes the
+	// display mode and covers the monitor). IsWindowed is only true for DISPLAY_MODE_WINDOWED.
+	enum { DISPLAY_MODE_FULLSCREEN = 0, DISPLAY_MODE_WINDOWED = 1, DISPLAY_MODE_BORDERLESS = 2 };
+	static int	Get_Display_Mode(void) { return IsWindowed ? DISPLAY_MODE_WINDOWED : (IsBorderless ? DISPLAY_MODE_BORDERLESS : DISPLAY_MODE_FULLSCREEN); }
+	static bool	Is_Borderless(void) { return IsBorderless; }
+	static void	Set_Borderless_Preference(bool onoff) { IsBorderless = onoff; }	// before the device is created
+	static bool	Set_Display_Mode(int mode, int width, int height);	// at run time
+	static void	On_Activate_App(bool active);	// Vulkan fullscreen: give the desktop mode back while in the background
+protected:
 
 	static void	Set_Texture_Bitdepth(int depth)	{ WWASSERT(depth==16 || depth==32); TextureBitDepth = depth; }
 	static int	Get_Texture_Bitdepth(void)			{ return TextureBitDepth; }
@@ -510,6 +580,7 @@ protected:
 	static int								BitDepth;
 	static int								TextureBitDepth;
 	static bool								IsWindowed;
+	static bool								IsBorderless;
 
 	static D3DMATRIX						old_world;
 	static D3DMATRIX						old_view;
@@ -519,7 +590,7 @@ protected:
 	static unsigned						RenderStates[256];
 	static unsigned						TextureStageStates[MAX_TEXTURE_STAGES][32];
 	static unsigned						TextureSamplerStates[MAX_TEXTURE_STAGES][14];
-	static IDirect3DBaseTexture9 *	Textures[MAX_TEXTURE_STAGES];
+	static RhiBaseTexture *	Textures[MAX_TEXTURE_STAGES];
 
 	// These fog settings are constant for all objects in a given scene,
 	// unlike the matching renderstates which vary based on shader settings.
@@ -543,12 +614,12 @@ protected:
 
 	static D3DADAPTER_IDENTIFIER9		CurrentAdapterIdentifier;
 
-	static IDirect3D9 *					D3DInterface;			//d3d8;
-	static IDirect3DDevice9 *			D3DDevice;				//d3ddevice8;
+	static RhiInterface *					D3DInterface;			//d3d8;
+	static RhiDevice *			D3DDevice;				//d3ddevice8;
 
-	static IDirect3DSurface9 *			CurrentRenderTarget;
-	static IDirect3DSurface9 *			DefaultRenderTarget;
-	static IDirect3DSurface9 *			DefaultDepthBuffer;
+	static RhiSurface *			CurrentRenderTarget;
+	static RhiSurface *			DefaultRenderTarget;
+	static RhiSurface *			DefaultDepthBuffer;
 
 	static bool								IsRenderToTexture;
 
@@ -594,7 +665,7 @@ inline void DX8Wrapper::_Get_DX8_Transform(D3DTRANSFORMSTATETYPE transform, Matr
 inline void DX8Wrapper::Set_Index_Buffer_Index_Offset(unsigned offset)
 {
 	if (render_state.index_base_offset==offset) return;
-	render_state.index_base_offset=static_cast<unsigned short>(offset);
+	render_state.index_base_offset=static_cast<unsigned int>(offset);
 	render_state_changed|=INDEX_BUFFER_CHANGED;
 }
 
@@ -700,7 +771,7 @@ inline void DX8Wrapper::Set_DX8_Texture_Sampler_State(unsigned sampler, D3DSAMPL
     DX8_RECORD_SAMPLER_STATE_CHANGE();
 }
 
-inline void DX8Wrapper::Set_DX8_Texture(unsigned int stage, IDirect3DBaseTexture9* texture)
+inline void DX8Wrapper::Set_DX8_Texture(unsigned int stage, RhiBaseTexture* texture)
 {
 	if (Textures[stage]==texture) return;
 
@@ -714,10 +785,10 @@ inline void DX8Wrapper::Set_DX8_Texture(unsigned int stage, IDirect3DBaseTexture
 }
 
 inline void DX8Wrapper::_Copy_DX8_Rects(
-  IDirect3DSurface9* pSourceSurface,
+  RhiSurface* pSourceSurface,
   CONST RECT* pSourceRectsArray,
   UINT cRects,
-  IDirect3DSurface9* pDestinationSurface,
+  RhiSurface* pDestinationSurface,
   CONST POINT* pDestPointsArray
 )
 {
@@ -731,8 +802,8 @@ inline void DX8Wrapper::_Copy_DX8_Rects(
 }
 
 inline void DX8Wrapper::_Read_Texture(
-  IDirect3DSurface9* pSourceSurface,
-  IDirect3DSurface9* pDestinationSurface)
+  RhiSurface* pSourceSurface,
+  RhiSurface* pDestinationSurface)
 {
 	DX8CALL(GetRenderTargetData(pSourceSurface, pDestinationSurface));
 }

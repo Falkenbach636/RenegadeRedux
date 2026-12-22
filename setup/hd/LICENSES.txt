@@ -1,0 +1,32 @@
+Third-party tools used by make_hd.py (tools\hd\realesrgan, tools\hd\texconv)
+==========================================================================
+
+1. Real-ESRGAN ncnn Vulkan  (realesrgan\realesrgan-ncnn-vulkan.exe, release 20220424)
+   https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan            MIT License
+   Copyright (c) 2019 nihui, Copyright (c) 2021 Xintao Wang
+   The executable contains, statically linked:
+     ncnn     https://github.com/Tencent/ncnn        BSD 3-Clause License
+              Copyright (C) 2017 Tencent. All rights reserved. (and others, see licenses/ncnn.txt)
+     glslang  https://github.com/KhronosGroup/glslang (inside ncnn; BSD 3-Clause and related permissive licences)
+              Copyright (C) 2002-2005 3Dlabs Inc. Ltd., Copyright (C) 2012-2016 LunarG, Inc., The Khronos Group Inc. and others
+     libwebp  https://github.com/webmproject/libwebp  BSD 3-Clause License
+              Copyright (c) 2010, Google Inc. All rights reserved.
+     dirent   https://github.com/tronkko/dirent       MIT License
+              Copyright (c) 1998-2019 Toni Ronkko
+
+2. Real-ESRGAN model weights  (realesrgan\models\realesrgan-x4plus.param / .bin, converted for ncnn by the
+   project above)
+   https://github.com/xinntao/Real-ESRGAN                         BSD 3-Clause License
+   Copyright (c) 2021, Xintao Wang
+   (The model was trained by the authors on public image datasets: DIV2K, Flickr2K, OutdoorSceneTraining.
+   The weights are published under the repository's BSD 3-Clause licence.)
+
+3. vcomp140.dll  (realesrgan\vcomp140.dll): Microsoft Visual C++ OpenMP runtime, part of the Visual C++
+   Redistributable; redistributable as "Distributable Code" under the Visual Studio licence terms.
+   (The release zip's debug runtime vcomp140d.dll is not redistributable and is not included; it is not needed.)
+
+4. texconv  (texconv\texconv.exe, DirectXTex 2026.5.8.1)
+   https://github.com/microsoft/DirectXTex                        MIT License
+   Copyright (c) Microsoft Corporation.
+
+The full licence texts, taken from these projects, are in the "licenses" folder next to this file.

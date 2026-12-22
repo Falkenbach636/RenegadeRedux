@@ -68,6 +68,8 @@ float	MouseSensitivity	= 0.5f;
 float	MouseScale			= 1;
 bool	MouseInvert			= true;
 bool	Mouse2DInvert		= false;
+static int	MousePendingX	= 0;	// mouse counts not yet turned into slider values
+static int	MousePendingY	= 0;
 
 const char *DEFAULT_INPUT_FILENAME = "DEFAULT_INPUT.CFG";
 
@@ -622,6 +624,7 @@ public:
 */
 float	Input::Sliders[ NUM_SLIDERS ];
 bool	Input::ConsoleMode = false;
+bool	Input::IgnoreUserInput = false;
 bool	Input::MenuMode = false;
 int	Input::Queue[ Input::QUEUE_MAX ];
 int	Input::QueueHead;
@@ -773,6 +776,8 @@ void	Input::Flush( void )
 	if (UsingDirectInput) {
 		DirectInput::Flush();
 	}
+	MousePendingX = 0;
+	MousePendingY = 0;
 }
 
 
@@ -786,13 +791,20 @@ void	Input::Update_Sliders( void )
 	//
 	//	Update mouse sliders
 	//
-	float	mouse_x = MouseScale * (float)(DirectInput::Get_Mouse_Axis( DirectInput::MOUSE_X_AXIS ));
-	float	mouse_y = MouseScale * (float)(DirectInput::Get_Mouse_Axis( DirectInput::MOUSE_Y_AXIS ));
+	//	The slider is a rate (counts / real frame seconds); the camera multiplies it by the same
+	//	real frame seconds, so the turn per frame is exactly MouseScale * counts at any frame rate.
+	//	Counts that arrive on a zero-length frame are kept for the next frame instead of dropped.
+	MousePendingX += DirectInput::Get_Mouse_Axis( DirectInput::MOUSE_X_AXIS );
+	MousePendingY += DirectInput::Get_Mouse_Axis( DirectInput::MOUSE_Y_AXIS );
+	float	mouse_x = MouseScale * (float)MousePendingX;
+	float	mouse_y = MouseScale * (float)MousePendingY;
 	float	mouse_z = wheel_scale * (float)(DirectInput::Get_Mouse_Axis( DirectInput::MOUSE_Z_AXIS ));
 
 	if (TimeManager::Get_Frame_Real_Seconds() > 0.0f) {
 		mouse_x /= TimeManager::Get_Frame_Real_Seconds();
 		mouse_y /= TimeManager::Get_Frame_Real_Seconds();
+		MousePendingX = 0;
+		MousePendingY = 0;
 	} else {
 		mouse_x = 0.0f;
 		mouse_y = 0.0f;
@@ -843,8 +855,11 @@ void	Input::Update( void )
 		return;
 	}
 
-	if (!GameInFocus) {
+	if (!GameInFocus || IgnoreUserInput) {
 		DirectInput::Unacquire();
+		MousePendingX = 0;
+		MousePendingY = 0;
+		memset( FunctionValue, 0, sizeof( FunctionValue ) );
 		return;
 	}
 

@@ -893,10 +893,10 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 			int min_v = Model->Get_Vertex_Count();
 			int max_v = 0;
 
-			DynamicIBAccessClass dynamic_ib(static_cast<unsigned short>(buftype),static_cast<unsigned short>(temp_apt.Count() * 3));
+			DynamicIBAccessClass dynamic_ib(static_cast<unsigned int>(buftype),static_cast<unsigned int>(temp_apt.Count() * 3));
 			{
 				DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-				unsigned short * indices = lock.Get_Index_Array();
+				unsigned int * indices = lock.Get_Index_Array();
 				const TriIndex * polys = Model->Get_Polygon_Array();
 
 				for (int i=0; i < temp_apt.Count(); i++)
@@ -905,9 +905,9 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 					int v1 = polys[temp_apt[i]].J;
 					int v2 = polys[temp_apt[i]].K;
 
-					indices[i*3 + 0] = (unsigned short)v0;
-					indices[i*3 + 1] = (unsigned short)v1;
-					indices[i*3 + 2] = (unsigned short)v2;
+					indices[i*3 + 0] = (unsigned int)v0;
+					indices[i*3 + 1] = (unsigned int)v1;
+					indices[i*3 + 2] = (unsigned int)v2;
 
 					min_v = std::min(v0,min_v);
 					min_v = std::min(v1,min_v);
@@ -926,13 +926,13 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 			pass->Install_Materials();
 
 			DX8Wrapper::Set_Transform(D3DTS_WORLD,Get_Transform());
-			DX8Wrapper::Set_Index_Buffer(dynamic_ib,static_cast<unsigned short>(vertex_offset));
+			DX8Wrapper::Set_Index_Buffer(dynamic_ib,static_cast<unsigned int>(vertex_offset));
 
 			DX8Wrapper::Draw_Triangles(
 				0,
-				static_cast<unsigned short>(temp_apt.Count()),
-				static_cast<unsigned short>(min_v),
-				static_cast<unsigned short>(max_v-min_v+1));
+				static_cast<unsigned int>(temp_apt.Count()),
+				static_cast<unsigned int>(min_v),
+				static_cast<unsigned int>(max_v-min_v+1));
 		}
 	} else {
 

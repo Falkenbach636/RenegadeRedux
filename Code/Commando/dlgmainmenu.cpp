@@ -74,6 +74,7 @@
 //	Static member initialization
 ////////////////////////////////////////////////////////////////
 MainMenuDialogClass *	MainMenuDialogClass::_TheInstance	= nullptr;
+MainMenuDialogClass *	MainMenuDialogClass::_CurrentInstance	= nullptr;
 bool MainMenuDialogClass::Animated = true;
 
 ////////////////////////////////////////////////////////////////
@@ -88,6 +89,8 @@ MainMenuDialogClass::MainMenuDialogClass (void)	:
 	GizmoModel (nullptr),
 	IsStartingPractice (false)
 {
+	_CurrentInstance	= this;
+
 	LogoModel			= WW3DAssetManager::Get_Instance ()->Create_Render_Obj ("IF_RENLOGO");
 	TitleTransModel	= WW3DAssetManager::Get_Instance ()->Create_Render_Obj ("IF_TITLETRANS");
 	GizmoModel			= WW3DAssetManager::Get_Instance ()->Create_Render_Obj ("IF_EVAGIZMO");
@@ -126,6 +129,10 @@ MainMenuDialogClass::MainMenuDialogClass (void)	:
 ////////////////////////////////////////////////////////////////
 MainMenuDialogClass::~MainMenuDialogClass (void)
 {
+	if (_CurrentInstance == this) {
+		_CurrentInstance = nullptr;
+	}
+
 	if (TitleTransModel != nullptr) {
 		TitleTransModel->Remove ();
 	}
@@ -356,6 +363,30 @@ MainMenuDialogClass::Choose_Skirmish_Map (void)
 
 ////////////////////////////////////////////////////////////////
 //
+//	Start_Practice_Map
+//
+////////////////////////////////////////////////////////////////
+void
+MainMenuDialogClass::Start_Practice_Map (const StringClass &mapname)
+{
+	IsStartingPractice = true;
+	const int SKIRMISH_LOAD_MENU_NUMBER	= 96;
+	CampaignManager::Select_Backdrop_Number(SKIRMISH_LOAD_MENU_NUMBER);
+	GameInitMgrClass::Initialize_Skirmish();
+
+	//
+	// We will cycle on the same map until they get tired of practicing.
+	//
+	WWASSERT(The_Game() != nullptr);
+	The_Game()->Set_Map_Cycle(0, mapname);
+
+	GameInitMgrClass::Start_Game(mapname, -1, 0);
+	IsStartingPractice = false;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	On_Command
 //
 ////////////////////////////////////////////////////////////////
@@ -375,19 +406,7 @@ MainMenuDialogClass::On_Command (int ctrl_id, int message_id, unsigned int param
 			StringClass mapname = Choose_Skirmish_Map();
 
 			if (!mapname.Is_Empty()) {
-				IsStartingPractice = true;
-				const int SKIRMISH_LOAD_MENU_NUMBER	= 96;
-				CampaignManager::Select_Backdrop_Number(SKIRMISH_LOAD_MENU_NUMBER);
-				GameInitMgrClass::Initialize_Skirmish();
-
-				//
-				// We will cycle on the same map until they get tired of practicing.
-				//
-				WWASSERT(The_Game() != nullptr);
-				The_Game()->Set_Map_Cycle(0, mapname);
-
-				GameInitMgrClass::Start_Game(mapname, -1, 0);
-				IsStartingPractice = false;
+				Start_Practice_Map(mapname);
 			}
 			break;
 		}

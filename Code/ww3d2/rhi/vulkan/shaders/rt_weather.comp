@@ -1,0 +1,394 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Weather on the ground (vk_weather.cpp), on the world image after its lighting:
+//   cloud shadows   the sun's share of a pixel's light, less where the clouds of the sky (clouds.glsl) are in the way.
+//                   One ray to the sun, so that shaded places and interiors stay as they are;
+//   wet ground      while it rains and for a while after: upward faces get darker and glossier, flat ones collect puddles
+//                   with a reflection (one ray) and the rings of drops. What the rain can't reach stays dry: a height map
+//                   around the camera made with the game's own collision rays (what rain drops fall on), else a ray up.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D cloud_noise;
+layout(set = 0, binding = 7) uniform sampler2D reactive;	// how much blended things cover each pixel; 1x1: unknown
+
+const int SHELTER_SIZE = 128;
+layout(set = 0, binding = 8, std430) readonly buffer Weather
+{
+	vec4 cloud;			// cover, gloominess, time (s), strength of the shadows
+	vec4 air;			// how far the air has moved (m), z: temporal (1), w: ambient light (luminance)
+	vec4 wet;			// wetness, puddles, rain (all 0..1), time (s)
+	vec4 horizon;		// rgb colour of the horizon, w: debug view
+	vec4 sky;			// rgb colour of the sky, w: 0
+	vec4 fog;			// start, end (0: none)
+	ivec4 shelter;		// first cell x, y; 1 = valid
+	float heights[];	// what rain falls on (world z), SHELTER_SIZE squared cells, wrapping; < -1e8: not known yet
+} weather;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid
+	vec4 params;		// x = size of a shelter cell (m)
+} pc;
+
+#define CLOUD_NOISE cloud_noise
+#include "clouds.glsl"
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+vec3 neighbour(ivec2 p, ivec2 step_dir, vec3 centre, float depth)
+{
+	ivec2 size = ivec2(pc.render.xy);
+	ivec2 a = clamp(p + step_dir, ivec2(0), size - 1);
+	ivec2 b = clamp(p - step_dir, ivec2(0), size - 1);
+	float da = texelFetch(scene_depth, a, 0).r;
+	float db = texelFetch(scene_depth, b, 0).r;
+	if (abs(da - depth) <= abs(db - depth)) {
+		return world_at(vec2(a), da) - centre;
+	}
+	return centre - world_at(vec2(b), db);
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+vec2 random2(ivec2 p, uint i)
+{
+	uint h = hash(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ hash(uint(pc.eye.w) * 97u + i));
+	return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+vec2 hash2(vec2 p)
+{
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float value_noise(vec2 p)
+{
+	vec2 i = floor(p), f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash2(i).x, hash2(i + vec2(1.0, 0.0)).x, u.x), mix(hash2(i + vec2(0.0, 1.0)).x, hash2(i + vec2(1.0, 1.0)).x, u.x), u.y);
+}
+
+float luma(vec3 c)
+{
+	return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+bool blocked(vec3 origin, vec3 direction, float range)
+{
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, RT_CASTS, origin, 0.02, direction, range);
+	RT_PROCEED(q)
+	return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// 1 where rain falls, 0 under a roof.
+float rained_on(vec3 world, vec3 origin, bool moving)
+{
+	if (weather.shelter.z != 0) {
+		vec2 at = world.xy / pc.params.x - 0.5;
+		ivec2 base = ivec2(floor(at));
+		ivec2 first = base - weather.shelter.xy;
+		if (all(greaterThanEqual(first, ivec2(0))) && all(lessThan(first, ivec2(SHELTER_SIZE - 1)))) {
+			vec2 f = at - vec2(base);
+			float sum = 0.0;
+			bool known = true;
+			for (int k = 0; k < 4; ++k) {
+				ivec2 c = (base + ivec2(k & 1, k >> 1)) & (SHELTER_SIZE - 1);
+				float top = weather.heights[c.y * SHELTER_SIZE + c.x];
+				known = known && top > -1e8;
+				// (a place well below this one is not what the rain hits here: the other side of a wall)
+				float below = moving ? 1.0 : smoothstep(-1.7, -1.1, top - world.z);
+				sum += below * (1.0 - smoothstep(0.9, 1.5, top - world.z)) * ((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y);
+			}
+			if (known) {
+				return smoothstep(0.45, 1.0, sum);
+			}
+		}
+	}
+	rayQueryEXT q;		// leaves and fences hold no rain off
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 1u, origin, 0.05, vec3(0.0, 0.0, 1.0), 200.0);
+	while (rayQueryProceedEXT(q)) {
+	}
+	return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+// Slope of the rings that drops make: each cell of a grid gets one drop now and then, somewhere else each time.
+vec2 rings(vec2 x, float cell, float time, float amount)
+{
+	vec2 at = x / cell;
+	vec2 c = floor(at);
+	vec2 slope = vec2(0.0);
+	for (int i = 0; i < 4; ++i) {
+		vec2 n = c + vec2(i & 1, i >> 1) * (step(0.5, fract(at)) * 2.0 - 1.0);
+		float rate = 0.9 + 0.5 * hash2(n + 7.3).x;
+		float turn = time * rate + hash2(n).y;
+		float age = fract(turn);
+		vec2 r = hash2(n + floor(turn) * 17.31);
+		if (r.x * 0.999 > amount) {
+			continue;
+		}
+		vec2 to = at - (n + 0.25 + 0.5 * fract(r * 7.77));
+		float d = length(to) * cell;
+		float radius = age * 0.30;
+		float ring = (d - radius) / 0.022;
+		slope += to / max(length(to), 1e-3) * sin(clamp(ring, -3.1416, 3.1416)) * (1.0 - age) * (1.0 - age);
+	}
+	return slope;
+}
+
+vec3 project(mat4 vp, vec4 world)
+{
+	vec4 clip = vp * world;
+	if (clip.w <= 1e-5) {
+		return vec3(-1.0);
+	}
+	vec2 ndc = clip.xy / clip.w;
+	return vec3((ndc.x + 1.0) * 0.5 * pc.render.x + pc.render.z, (1.0 - ndc.y) * 0.5 * pc.render.y + pc.render.w, 1.0);
+}
+
+bool on_screen(vec2 p)
+{
+	return p.x >= 0.0 && p.y >= 0.0 && p.x < pc.render.x && p.y < pc.render.y;
+}
+
+// What a puddle mirrors; 'travelled': how far away that is.
+vec3 mirrored(vec3 origin, vec3 direction, float distance, out float travelled)
+{
+	mat4 vp = inverse(pc.inverse_vp);
+	travelled = 0.0;
+	rayQueryEXT ray;
+	rayQueryInitializeEXT(ray, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_CASTS, origin, 0.01, direction, 400.0);
+	RT_PROCEED(ray)
+	if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+		vec3 s = project(vp, vec4(direction, 0.0));
+		if (s.z > 0.0 && on_screen(s.xy) && texelFetch(scene_depth, ivec2(s.xy), 0).r >= 1.0) {
+			return texelFetch(scene_color, ivec2(s.xy), 0).rgb;
+		}
+		return mix(weather.horizon.rgb, weather.sky.rgb, smoothstep(0.05, 0.5, direction.z));
+	}
+	float t = rayQueryGetIntersectionTEXT(ray, true);
+	travelled = t;
+	vec3 hit = origin + direction * t;
+	vec3 s = project(vp, vec4(hit, 1.0));
+	if (s.z > 0.0 && on_screen(s.xy)) {
+		ivec2 q = ivec2(s.xy);
+		float d = texelFetch(scene_depth, q, 0).r;
+		if (d < 1.0 && length(world_at(vec2(q), d) - hit) <= length(hit - pc.eye.xyz) * 0.02 + 0.1) {
+			return texelFetch(scene_color, q, 0).rgb;
+		}
+	}
+	int index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true));
+	if (index < 0) {
+		return weather.horizon.rgb * 0.4;
+	}
+	RtMaterial m = rt_materials[index];
+	uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(ray, true));
+	vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(ray, true));
+	float lod = log2(max((distance + t) * 100.0 / pc.render.y, 1.0)) + 1.0;
+	vec3 albedo = ((m.flags & RT_MATERIAL_UV) != 0u ? textureLod(rt_textures[nonuniformEXT(m.texture)], rt_uv(m, tri, w), lod) :
+		textureLod(rt_textures[nonuniformEXT(m.texture)], vec2(0.5), 16.0)).rgb;
+	if ((m.flags & RT_MATERIAL_COLOR) != 0u && (m.flags & RT_MATERIAL_DYNAMIC) == 0u) {
+		return albedo * rt_color(m, tri, w).rgb;
+	}
+	return albedo * (weather.air.w + 0.35 * luma(rt_sun_color.rgb));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0) {
+		imageStore(result, p, color);
+		return;
+	}
+	vec3 seen = world_at(vec2(p), depth);		// what is here; 'world': the ground below, for grass
+	vec3 world = seen;
+	bool grass = rt_grass_to_ground(p, world);
+	vec3 to_surface = seen - pc.eye.xyz;
+	float distance = length(to_surface);
+	vec3 view_dir = to_surface / max(distance, 1e-4);
+
+	// Geometric normal from the depth buffer, facing the camera.
+	vec3 normal = cross(neighbour(p, ivec2(1, 0), seen, depth), neighbour(p, ivec2(0, 1), seen, depth));
+	float normal_length = length(normal);
+	normal = normal_length > 1e-12 ? normal / normal_length : -view_dir;
+	if (dot(normal, view_dir) > 0.0) {
+		normal = -normal;
+	}
+	if (grass) {
+		normal = vec3(0.0, 0.0, 1.0);
+	}
+	vec3 origin = world + normal * (0.03 + distance * 0.002);
+
+	// Fog and transparent things in front: only what shows through them changes.
+	float clear = weather.fog.y > 1.0 ? clamp((weather.fog.y - distance) / max(weather.fog.y - weather.fog.x, 1e-3), 0.0, 1.0) : 1.0;
+	ivec2 covered = textureSize(reactive, 0);
+	if (covered.x > 1 && all(lessThan(p, covered))) {
+		clear *= 1.0 - clamp(texelFetch(reactive, p, 0).r * 1.1, 0.0, 1.0);
+	}
+	vec3 before = color.rgb;
+	float debug = weather.horizon.w;
+	vec3 shown = vec3(0.0);
+
+	// Clouds before the sun.
+	float facing = dot(normal, pc.sun.xyz);
+	if (weather.cloud.w > 0.0 && pc.sun.w > 0.5 && facing > 0.0 && clear > 0.01) {
+		vec2 q = world.xy + Cloud_Slant(pc.sun.xyz) * max(CLOUD_BASE - world.z, 0.0) - weather.air.xy;
+		float field = Cloud_Field(q, 0.0, weather.cloud.z, 32.0, 0.0) - Cloud_Threshold(weather.cloud.x);		// soft: the sun is not a point
+		float shade = smoothstep(-0.08, 0.24, field);
+		float sun = luma(rt_sun_color.rgb) * smoothstep(0.0, 0.5, facing);
+		float lost = weather.cloud.w * shade * sun / (sun + weather.air.w + 0.05);
+		if (lost > 0.004) {
+			vec2 r = random2(p, 901u);
+			vec3 t = normalize(abs(pc.sun.z) < 0.9 ? cross(pc.sun.xyz, vec3(0, 0, 1)) : cross(pc.sun.xyz, vec3(1, 0, 0)));
+			vec3 b = cross(pc.sun.xyz, t);
+			float radius = sqrt(r.x) * 0.02, angle = r.y * 6.2831853;
+			if (!blocked(origin, normalize(pc.sun.xyz + (t * cos(angle) + b * sin(angle)) * radius), 1000.0)) {
+				color.rgb *= mix(vec3(1.0), vec3(0.97, 0.99, 1.03), lost) * (1.0 - lost);		// what is left comes from the sky
+				shown.r = lost;
+			}
+		}
+	}
+
+	// Rain.
+	float wetness = weather.wet.x;
+	if (wetness > 0.002 && clear > 0.01 && normal.z > 0.25) {
+		// The surface itself: water keeps its own look; a smooth normal where there is one.
+		int index = -1;
+		bool found = false, own_body = false;
+		float flatness = normal.z;
+		rayQueryEXT query;
+		RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
+		RT_PROCEED(query)
+		if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
+			(grass || abs(rayQueryGetIntersectionTEXT(query, true) - distance) <= distance * 0.02 + 0.05)) {
+			index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+			found = true;
+			if (index >= 0) {
+				RtMaterial m = rt_materials[index];
+				found = m.reflect != RT_REFLECT_WATER && (m.flags & RT_MATERIAL_VIEW_MODEL) == 0u;
+				uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+				vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
+				mat3 turn = transpose(inverse(mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true))));
+				vec3 n = normalize(turn * rt_object_normal(m, tri));
+				normal = dot(n, view_dir) > 0.0 && !grass ? -n : n;
+				normal = grass && normal.z < 0.0 ? -normal : normal;
+				flatness = normal.z;
+				if ((m.flags & RT_MATERIAL_NORMAL) != 0u) {
+					n = rt_vertex_normal(m, tri, w);
+					if (dot(n, n) > 1e-8) {
+						n = normalize(turn * n);
+						flatness = min(flatness, dot(n, normal) < 0.0 ? -n.z : n.z);
+					}
+				}
+			}
+		}
+		bool moving = index >= 0 && (rt_materials[index].flags & RT_MATERIAL_DYNAMIC) != 0u;
+		float exposed = found && normal.z > 0.25 ? rained_on(world, origin, moving) : 0.0;
+		if (exposed > 0.0) {
+			float damp = wetness * exposed * smoothstep(0.25, 0.8, normal.z) * (moving ? 0.45 : 1.0);
+			float lum = luma(color.rgb);
+			// Puddles: pools where a noise has its hollows, on level ground and not in grass.
+			float pool = 0.0, rim = 0.0;
+			float level = weather.wet.y;
+			if (!moving && !grass && level > 0.0 && flatness > 0.965) {
+				vec2 at = world.xy + (vec2(value_noise(world.xy * 1.3 + 7.0), value_noise(world.xy * 1.3 + 43.0)) - 0.5) * 0.5;
+				float hollow = value_noise(at * 0.34) * 0.72 + value_noise(at * 0.86 + 31.7) * 0.28;
+				float edge = 0.77 - 0.20 * level;
+				float lies = smoothstep(0.965, 0.985, flatness) * exposed * smoothstep(0.0, 0.2, level);
+				pool = smoothstep(edge, edge + 0.035, hollow) * lies;
+				rim = smoothstep(edge - 0.09, edge, hollow) * lies * (1.0 - pool);
+			}
+			if (pool > 0.02) {
+				// The water lies level over the ground's relief: what is below, smoothed, and no grain on top.
+				vec3 sum = color.rgb;
+				float count = 1.0;
+				float reach = clamp(0.16 * pc.render.y / max(distance, 0.5), 2.0, 26.0);
+				for (int k = 0; k < 12; ++k) {
+					float a = float(k) * 2.39996;
+					ivec2 q = p + ivec2(vec2(cos(a), sin(a) * clamp(-view_dir.z, 0.15, 1.0)) * reach * sqrt((float(k) + 0.5) / 12.0));
+					if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(pc.render.xy)))) {
+						continue;
+					}
+					vec3 there = world_at(vec2(q), texelFetch(scene_depth, q, 0).r);
+					if (abs(there.z - world.z) < 0.06 && length(there - world) < 0.8) {
+						sum += texelFetch(scene_color, q, 0).rgb;
+						count += 1.0;
+					}
+				}
+				color.rgb = mix(color.rgb, sum / count, pool * 0.85);
+			}
+			color.rgb *= mix(vec3(1.0), vec3(0.64, 0.655, 0.68), damp);
+			color.rgb = mix(color.rgb, color.rgb * vec3(0.60, 0.62, 0.65), max(pool, rim * 0.6));
+
+			// A dull sheen of the sky on everything wet.
+			float cosine = clamp(-dot(view_dir, normal), 0.0, 1.0);
+			float grazing = pow(1.0 - cosine, 5.0);
+			vec3 around = mix(weather.horizon.rgb, weather.sky.rgb, 0.4) * clamp(0.25 + lum * 2.0, 0.0, 1.0);
+			float sheen = damp * (1.0 - pool) * (0.015 + 0.16 * grazing) * (grass ? 0.4 : 1.0);
+			color.rgb = mix(color.rgb, around, sheen);
+
+			if (pool > 0.02) {
+				const vec3 level_up = vec3(0.0, 0.0, 1.0);
+				vec3 bent = level_up;
+				float near = 1.0 - smoothstep(9.0, 22.0, distance);
+				if (near > 0.0 && weather.wet.z > 0.0) {
+					vec2 slope = rings(world.xy, 0.55, weather.wet.w, weather.wet.z) + rings(world.xy + 3.7, 0.38, weather.wet.w * 1.13, weather.wet.z) * 0.7;
+					bent = normalize(level_up + vec3(slope * 0.10 * near, 0.0));
+				}
+				vec3 direction = reflect(view_dir, bent);
+				direction.z = max(direction.z, 0.02);
+				direction = normalize(direction);
+				float travelled;
+				vec3 reflection = mirrored(origin, direction, distance, travelled);
+				float c = clamp(-dot(view_dir, bent), 0.0, 1.0);
+				float fresnel = 0.05 + 0.90 * pow(1.0 - c, 3.0);		// (more than water's: the pools are small)
+				float weight = min(fresnel, 0.60) * pool / (1.0 + travelled * 0.01);
+				weight *= mix(0.60, 1.0, smoothstep(0.02, 0.20, lum));		// dark places: no mirrors
+				color.rgb = mix(color.rgb, min(reflection, vec3(1.5)), weight);
+				// The rings themselves catch a little light.
+				color.rgb += weather.horizon.rgb * clamp(bent.x * 0.5 + bent.y * 0.3, 0.0, 1.0) * pool * 0.5 * clamp(lum * 3.0, 0.1, 1.0);
+			}
+			shown.g = damp;
+			shown.b = pool;
+		}
+	}
+	color.rgb = mix(before, color.rgb, clear);
+	if (any(isnan(color.rgb)) || any(isinf(color.rgb))) {
+		color.rgb = before;
+	}
+	if (debug > 0.5) {
+		color.rgb = debug > 1.5 ? vec3(clear, luma(before), wetness) : shown;
+	}
+	imageStore(result, p, color);
+}

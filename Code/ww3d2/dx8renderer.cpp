@@ -39,6 +39,7 @@
 //#define ENABLE_CATEGORY_LOG
 //#define ENABLE_STRIPING
 
+#include "sortingrenderer.h"
 #include <bit>
 #include "dx8renderer.h"
 #include "dx8wrapper.h"
@@ -61,6 +62,9 @@
 #include "stripoptimizer.h"
 #include "meshgeometry.h"
 #include "hashtemplate.h"
+#include "ww3d.h"
+#include <unordered_map>
+#include <vector>
 
 
 /*
@@ -71,6 +75,57 @@ DX8MeshRendererClass TheDX8MeshRenderer;
 // ----------------------------------------------------------------------------
 
 static DynamicVectorClass<Vector3>				_TempVertexBuffer;
+
+/*
+** Per-vertex motion of CPU-skinned meshes for temporal upscalers: last frame's deformed (world space)
+** positions per mesh. The delta (previous - current) goes to the RHI with the skin vertex buffer;
+** skins then get no whole-body object motion on top (their vertices already include it).
+*/
+namespace {
+struct SkinMotionHistory
+{
+	std::vector<Vector3> Current;
+	std::vector<Vector3> Previous;
+	int Frame = -1;		// WW3D frame that Current is from
+};
+std::unordered_map<const MeshClass *, SkinMotionHistory> _SkinMotion;
+std::vector<Vector3> _SkinMotionDeltas;
+int _SkinMotionPruneFrame = 0;
+bool _SkinMotionActive = false;		// the skin VB being drawn has per-vertex motion
+
+// Writes previous - current for this mesh's vertices into deltas (zero when there is no usable history).
+void Skin_Motion(const MeshClass *mesh, const Vector3 *positions, int count, Vector3 *deltas)
+{
+	const int frame = WW3D::Get_Frame_Count();
+	SkinMotionHistory &h = _SkinMotion[mesh];
+	if (h.Frame != frame) {
+		// New frame: the stored current becomes the previous; history older than one frame is useless.
+		if (h.Frame == frame - 1 && int(h.Current.size()) == count) {
+			h.Previous.swap(h.Current);
+		} else {
+			h.Previous.clear();
+		}
+		h.Current.assign(positions, positions + count);
+		h.Frame = frame;
+	}
+	// (A second render in the same frame, e.g. another pass, reuses the same previous.)
+	if (int(h.Previous.size()) == count) {
+		for (int v = 0; v < count; ++v) {
+			deltas[v] = h.Previous[v] - positions[v];
+		}
+	} else {
+		for (int v = 0; v < count; ++v) {
+			deltas[v].Set(0.0f, 0.0f, 0.0f);
+		}
+	}
+	if (frame - _SkinMotionPruneFrame > 256) {
+		_SkinMotionPruneFrame = frame;
+		for (auto it = _SkinMotion.begin(); it != _SkinMotion.end();) {
+			it = frame - it->second.Frame > 2 ? _SkinMotion.erase(it) : std::next(it);
+		}
+	}
+}
+}
 static DynamicVectorClass<Vector3>				_TempNormalBuffer;
 
 static TextureCategoryList							texture_category_delete_list;
@@ -978,9 +1033,9 @@ public:
 		return mesh;
 	}
 
-	unsigned short* Get_Polygon_Array(unsigned /*pass*/)
+	unsigned int* Get_Polygon_Array(unsigned /*pass*/)
 	{
-		return (unsigned short*)polygon_array;
+		return (unsigned int*)polygon_array;
 	}
 };
 
@@ -1002,13 +1057,13 @@ void DX8RigidFVFCategoryContainer::Add_Mesh(MeshClass* mesh_)
 		int vb_size=4000;
 		if (vb_size<needed_vertices) vb_size=needed_vertices;
 		if (sorting) {
-			vertex_buffer=NEW_REF(SortingVertexBufferClass,(static_cast<unsigned short>(vb_size)));
+			vertex_buffer=NEW_REF(SortingVertexBufferClass,(static_cast<unsigned int>(vb_size)));
 			WWASSERT(vertex_buffer->FVF_Info().Get_FVF()==FVF);	// Only one sorting FVF type!
 		}
 		else {
 			vertex_buffer=NEW_REF(DX8VertexBufferClass,(
 				FVF,
-				static_cast<unsigned short>(vb_size),
+				static_cast<unsigned int>(vb_size),
 				(DX8Wrapper::Get_Current_Caps()->Support_NPatches() && WW3D::Get_NPatches_Level()>1) ? DX8VertexBufferClass::USAGE_NPATCHES : DX8VertexBufferClass::USAGE_DEFAULT));
 		}
 	}
@@ -1202,11 +1257,11 @@ void DX8FVFCategoryContainer::Generate_Texture_Categories(Vertex_Split_Table& sp
 		int ib_size=12000;
 		if (ib_size<index_count) ib_size=index_count;
 		if (sorting) {
-			index_buffer=NEW_REF(SortingIndexBufferClass,(static_cast<unsigned short>(ib_size)));
+			index_buffer=NEW_REF(SortingIndexBufferClass,(static_cast<unsigned int>(ib_size)));
 		}
 		else {
 			index_buffer=NEW_REF(DX8IndexBufferClass,(
-				static_cast<unsigned short>(ib_size),
+				static_cast<unsigned int>(ib_size),
 				(DX8Wrapper::Get_Current_Caps()->Support_NPatches() && WW3D::Get_NPatches_Level()>1) ? DX8IndexBufferClass::USAGE_NPATCHES : DX8IndexBufferClass::USAGE_DEFAULT));
 		}
 	}
@@ -1294,10 +1349,14 @@ void DX8SkinFVFCategoryContainer::Render(void)
 	DynamicVBAccessClass vb(
 		sorting ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8,
 		dynamic_fvf_type,
-		static_cast<unsigned short>(VisibleVertexCount));
+		static_cast<unsigned int>(VisibleVertexCount));
 	SNAPSHOT_SAY(("DynamicVBAccess - %s - %d vertices\n",sorting ? "sorting" : "non-sorting",VisibleVertexCount));
 
 	unsigned vertex_offset=0;
+	const bool skin_motion = !sorting;
+	if (skin_motion) {
+		_SkinMotionDeltas.resize(VisibleVertexCount);
+	}
 
 	{
 		DynamicVBAccessClass::WriteLockClass l(&vb);
@@ -1326,6 +1385,9 @@ void DX8SkinFVFCategoryContainer::Render(void)
 
 //			mesh->Compose_Deformed_Vertex_Buffer(verts,uv0,uv1,diffuse);
 			mesh->Get_Deformed_Vertices(loc,norm);
+			if (skin_motion) {
+				Skin_Motion(mesh, loc, mesh_vertex_count, &_SkinMotionDeltas[vertex_offset]);
+			}
 
 			for (int v=0;v<mesh_vertex_count;++v) {
 				verts[v].x=(*loc)[0];
@@ -1376,6 +1438,10 @@ void DX8SkinFVFCategoryContainer::Render(void)
 
 	DX8Wrapper::Set_Vertex_Buffer(vb);
 	DX8Wrapper::Set_Index_Buffer(index_buffer,0);
+	if (skin_motion && VisibleVertexCount > 0) {
+		DX8Wrapper::Set_Vertex_Motion(&_SkinMotionDeltas[0], VisibleVertexCount);
+		_SkinMotionActive = true;
+	}
 
 	for (unsigned pass=0;pass<passes;++pass) {
 		SNAPSHOT_SAY(("Pass: %d\n",pass));
@@ -1385,6 +1451,10 @@ void DX8SkinFVFCategoryContainer::Render(void)
 	}
 
 	Render_Procedural_Material_Passes();
+	if (_SkinMotionActive) {
+		DX8Wrapper::Set_Vertex_Motion(nullptr, 0);
+		_SkinMotionActive = false;
+	}
 
 	VisibleSkinHead = nullptr;
 	VisibleVertexCount = 0;
@@ -1525,18 +1595,18 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 
 				{
 					IndexBufferClass::AppendLockClass l(index_buffer,index_offset,index_count);
-					unsigned short* dst_indices=l.Get_Index_Array();
+					unsigned int* dst_indices=l.Get_Index_Array();
 
-					unsigned short vmin=0xffff;
-					unsigned short vmax=0;
+					unsigned int vmin=0xffffffff;
+					unsigned int vmax=0;
 
 					/*
 					** Iterate over the polys for this pass, adding each one that matches this texture+material+shader
 					*/
 					for (unsigned i=0;i<index_count;++i) {
-						unsigned short idx;
+						unsigned int idx;
 
-						idx=static_cast<unsigned short>(strip[i+1]);
+						idx=static_cast<unsigned int>(strip[i+1]);
 						vmin=std::min(vmin, idx);
 						vmax=std::max(vmax, idx);
 						*dst_indices++=idx;
@@ -1563,10 +1633,10 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 			PolygonRendererList.Add_Tail(p_renderer);
 
 			IndexBufferClass::AppendLockClass l(index_buffer,index_offset,index_count);
-			unsigned short* dst_indices=l.Get_Index_Array();
+			unsigned int* dst_indices=l.Get_Index_Array();
 
-			unsigned short vmin=0xffff;
-			unsigned short vmax=0;
+			unsigned int vmin=0xffffffff;
+			unsigned int vmax=0;
 
 			/*
 			** Iterate over the polys for this pass, adding each one that matches this texture+material+shader
@@ -1580,21 +1650,21 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 				ShaderClass shd=split_table.Peek_Shader(i,texpass);
 
 				if (all_textures_same && Equal_Material(mat,material) && shd==shader) {
-					unsigned short idx;
+					unsigned int idx;
 
-					idx=static_cast<unsigned short>(src_indices[i][0]+vertex_offset);
+					idx=static_cast<unsigned int>(src_indices[i][0]+vertex_offset);
 					vmin=std::min(vmin, idx);
 					vmax=std::max(vmax, idx);
 					*dst_indices++=idx;
 //					WWDEBUG_SAY(("%d, ",idx));
 
-					idx=static_cast<unsigned short>(src_indices[i][1]+vertex_offset);
+					idx=static_cast<unsigned int>(src_indices[i][1]+vertex_offset);
 					vmin=std::min(vmin, idx);
 					vmax=std::max(vmax, idx);
 					*dst_indices++=idx;
 //					WWDEBUG_SAY(("%d, ",idx));
 
-					idx=static_cast<unsigned short>(src_indices[i][2]+vertex_offset);
+					idx=static_cast<unsigned int>(src_indices[i][2]+vertex_offset);
 					vmin=std::min(vmin, idx);
 					vmax=std::max(vmax, idx);
 					*dst_indices++=idx;
@@ -1764,9 +1834,33 @@ void DX8TextureCategoryClass::Render(void)
 			** Render mesh using either sorting or immediate pipeline
 			*/
 			if ((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+				SortingRendererClass::Set_Insert_Lighting(mesh->Peek_Model()->Get_Flag(MeshGeometryClass::PRELIT_MASK) != 0 ?
+					RhiDrawLighting::BAKED : RhiDrawLighting::DYNAMIC);
 				renderer->Render_Sorted(mesh->Get_Base_Vertex_Offset(),mesh->Get_Bounding_Sphere());
+				SortingRendererClass::Set_Insert_Lighting(RhiDrawLighting::UNKNOWN);
 			} else {
+				// Motion vectors: the mesh's own transform (skins too: their vertices are skinned on the CPU
+				// and drawn with an identity world, so this gives their whole-body motion).
+				// With per-vertex skin motion the skin's vertices carry all of it.
+				const bool vertex_motion = _SkinMotionActive && mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN);
+				DX8Wrapper::Set_Motion_Object(vertex_motion ? nullptr : mesh, &mesh->Get_Transform());
+				DX8Wrapper::Set_Draw_Lighting(mesh->Peek_Model()->Get_Flag(MeshGeometryClass::PRELIT_MASK) != 0 ?
+					RhiDrawLighting::BAKED : RhiDrawLighting::DYNAMIC);
+				// The weapon held in first person (and its hands) casts no shadow of its own.
+				const RenderObjClass *view_model = DX8MeshRendererClass::ViewModel;
+				const RenderObjClass *root = view_model != nullptr ? mesh : nullptr;
+				while (root != nullptr && root != view_model) {
+					root = root->Get_Container();
+				}
+				if (root != nullptr) {
+					DX8Wrapper::Set_Trace_Mode(RhiTraceMode::VIEW_MODEL);
+				}
 				renderer->Render(mesh->Get_Base_Vertex_Offset());
+				if (root != nullptr) {
+					DX8Wrapper::Set_Trace_Mode(RhiTraceMode::NORMAL);
+				}
+				DX8Wrapper::Set_Draw_Lighting(RhiDrawLighting::UNKNOWN);
+				DX8Wrapper::Set_Motion_Object(nullptr, nullptr);
 			}
 		}
 
@@ -1781,6 +1875,9 @@ void DX8TextureCategoryClass::Render(void)
 	Clear_Render_List();
 }
 
+
+// The model held in first person, or nullptr.
+const RenderObjClass *DX8MeshRendererClass::ViewModel = nullptr;
 
 DX8MeshRendererClass::DX8MeshRendererClass()
 	:

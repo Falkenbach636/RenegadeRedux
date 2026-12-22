@@ -41,6 +41,7 @@
 #include "matrix3d.h"
 #include "camera.h"
 #include "light.h"
+#include "rhi/rhi.h"
 
 
 /*
@@ -107,11 +108,22 @@ void LightEnvironmentClass::InputLightStruct::Init_From_Point_Or_Spot_Light
 	float atten = 1.0f - (dist - atten_start) / (atten_end - atten_start);
 	atten = WWMath::Clamp(atten,0.0f,1.0f);
 
+	SourceType = RhiLightSource::POINT;
+	SourcePosition = light.Get_Position();
+	light.Get_Diffuse(&SourceDiffuse);
+	SourceAttenStart = atten_start;
+	SourceAttenEnd = atten_end;
+	SourceSpotDirection.Set(0,0,0);
+	SourceSpotCos = -1.0f;
+
 	if (light.Get_Type() == LightClass::SPOT) {
 
 		Vector3 spot_dir;
 		light.Get_Spot_Direction(spot_dir);
 		Matrix3D::Rotate_Vector(light.Get_Transform(),spot_dir,&spot_dir);
+		SourceType = RhiLightSource::SPOT;
+		SourceSpotDirection = spot_dir;
+		SourceSpotCos = light.Get_Spot_Angle_Cos();
 
 		float spot_angle_cos = light.Get_Spot_Angle_Cos();
 		atten *= (Vector3::Dot_Product(-spot_dir,Direction) - spot_angle_cos) / (1.0f - spot_angle_cos);
@@ -150,10 +162,65 @@ void LightEnvironmentClass::InputLightStruct::Init_From_Directional_Light
 )
 {
 	Direction = -light.Get_Transform().Get_Z_Vector();
+	SourceType = RhiLightSource::NONE;
 
 	DiffuseRejected = false;
 	light.Get_Ambient(&Ambient);
 	light.Get_Diffuse(&Diffuse);
+}
+
+
+void LightEnvironmentClass::Get_Light_Source(int i, RhiLightSource &source) const
+{
+	const InputLightStruct &light = InputLights[i];
+	source.type = light.SourceType;
+	if (light.SourceType == RhiLightSource::NONE) {
+		return;
+	}
+	for (int k = 0; k < 3; ++k) {
+		source.position[k] = light.SourcePosition[k];
+		source.diffuse[k] = light.SourceDiffuse[k];
+		source.spot_direction[k] = light.SourceSpotDirection[k];
+	}
+	source.atten_start = light.SourceAttenStart;
+	source.atten_end = light.SourceAttenEnd;
+	source.spot_cos = light.SourceSpotCos;
+}
+
+
+bool LightEnvironmentClass::Describe_Light(const LightClass & light, RhiLightSource &source)
+{
+	if (light.Get_Type() == LightClass::DIRECTIONAL) {
+		return false;
+	}
+	float atten_start, atten_end;
+	light.Get_Far_Attenuation_Range(atten_start, atten_end);
+	if (!(atten_end > atten_start) || atten_end > 500.0f) {
+		return false;
+	}
+	Vector3 position = light.Get_Position();
+	Vector3 diffuse;
+	light.Get_Diffuse(&diffuse);
+	source.type = RhiLightSource::POINT;
+	for (int k = 0; k < 3; ++k) {
+		source.position[k] = position[k];
+		source.diffuse[k] = diffuse[k];
+		source.spot_direction[k] = 0.0f;
+	}
+	source.atten_start = atten_start;
+	source.atten_end = atten_end;
+	source.spot_cos = -1.0f;
+	if (light.Get_Type() == LightClass::SPOT) {
+		Vector3 spot_dir;
+		light.Get_Spot_Direction(spot_dir);
+		Matrix3D::Rotate_Vector(light.Get_Transform(), spot_dir, &spot_dir);
+		source.type = RhiLightSource::SPOT;
+		for (int k = 0; k < 3; ++k) {
+			source.spot_direction[k] = spot_dir[k];
+		}
+		source.spot_cos = light.Get_Spot_Angle_Cos();
+	}
+	return true;
 }
 
 

@@ -1,4 +1,4 @@
-/*
+﻿/*
 **	Command & Conquer Renegade(tm)
 **	Copyright 2025 Electronic Arts Inc.
 **
@@ -129,65 +129,65 @@ void 	MovieGameModeClass::Render()
 	}
 }
 
+bool	MovieGameModeClass::Find_Movie_File( const char * filename, StringClass &found )
+{
+	if ( filename == nullptr || filename[0] == 0 ) {
+		return false;
+	}
+
+	//
+	//	The file factory already searches the data folder, so a leading "Data\" (as the campaign
+	// writes it) would make it look in Data\Data. Try the name as given, without "Data\", and in
+	// the Movies folder.
+	//
+	const char *name_only = filename;
+	for ( const char *c = filename; *c != 0; ++c ) {
+		if ( *c == '\\' || *c == '/' ) {
+			name_only = c + 1;
+		}
+	}
+	const char *no_data = filename;
+	if ( ::strnicmp( filename, "data", 4 ) == 0 && ( filename[4] == '\\' || filename[4] == '/' ) ) {
+		no_data = filename + 5;
+	}
+
+	StringClass candidates[3];
+	candidates[0] = filename;
+	candidates[1] = no_data;
+	candidates[2] = "MOVIES\\";
+	candidates[2] += name_only;
+
+	for ( const StringClass &candidate : candidates ) {
+		FileClass *file = _TheFileFactory->Get_File( candidate );
+		const bool available = ( file != nullptr ) && file->Is_Available();
+		if ( file != nullptr ) {
+			_TheFileFactory->Return_File( file );
+		}
+		if ( available ) {
+			found = candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
 void	MovieGameModeClass::Start_Movie( const char * filename )
 {
 	WWMEMLOG(MEM_BINK);
 
 	//
-	//	Check to see if we should enforce the CD or not...
+	//	OpenW3D: play the movie from the game's data. The original asked for the movies CD when it
+	// could not find a movie (and, because of the "Data\" prefix above, it never found the mission
+	// movies). A movie that is not installed is skipped: nothing plays, so Think() finishes it on
+	// the next frame and the campaign or menu continues.
 	//
-	bool force_cd = true;
-
-#ifdef WWDEBUG
-	RegistryClass registry( APPLICATION_SUB_KEY_NAME_DEBUG );
-	if ( registry.Is_Valid() ) {
-		force_cd = (registry.Get_Int( "DisableCDCheck", 0 ) == 0);
-	}
-#endif //WWDEBUG
-
-#if defined(BETACLIENT) || defined(FREEDEDICATEDSERVER) || defined(MULTIPLAYERDEMO)
-	force_cd = false;
-#endif //BETACLIENT
-
-	//
-	//	Play the movie (if it exists locally)
-	//
-	FileClass *file = _TheFileFactory->Get_File(filename);
-	if (file->Is_Available()) {
-		Play_Movie ( filename );
+	StringClass path;
+	if ( Find_Movie_File( filename, path ) ) {
+		Play_Movie( path );
+		WWRELEASE_SAY(( "Movie %s: playing %s (%s)\n", filename, path.Peek_Buffer(),
+			BINKMovie::Is_Complete() ? "failed to open" : "opened" ));
 	} else {
-
-		//
-		//	Strip any path information off the filename
-		//
-		StringClass filename_only( filename, true );
-		const char *delimiter = ::strrchr( filename, '\\' );
-		if ( delimiter != nullptr ) {
-			filename_only = delimiter + 1;
-		}
-
-		//
-		//	Try to find the CD...
-		//
-		StringClass cd_path;
-		if ( CDVerifier.Get_CD_Path( cd_path ) ) {
-
-			//
-			//	Build a full-path to the movie on the CD
-			//
-			StringClass full_path = cd_path;
-			const size_t path_length = cd_path.Get_Length ();
-			if (path_length == 0 || cd_path[static_cast<int>(path_length - 1)] != '\\') {
-				full_path += "/";
-			}
-			full_path += filename_only;
-			Play_Movie( full_path );
-
-		} else if ( force_cd ) {
-			PendingMovieFilename	= filename_only;
-			IsPending				= true;
-			CDVerifier.Display_UI( this );
-		}
+		WWRELEASE_SAY(( "Movie %s not found, skipped\n", filename ));
 	}
 }
 
@@ -207,49 +207,16 @@ void	MovieGameModeClass::Play_Movie( const char * filename )
 	return ;
 }
 
-void	MovieGameModeClass::HandleNotification (CDVerifyEvent &event)
-{
-	if ( event.Event() == CDVerifyEvent::VERIFIED ) {
-
-		//
-		//	Get the path to the CD...
-		//
-		StringClass cd_path;
-		if ( CDVerifier.Get_CD_Path( cd_path ) ) {
-
-			//
-			//	Build a full-path to the movie on the CD
-			//
-		StringClass full_path = cd_path;
-		const size_t path_length = cd_path.Get_Length ();
-		if (path_length == 0 || cd_path[static_cast<int>(path_length - 1)] != '\\') {
-			full_path += "/";
-		}
-			full_path += PendingMovieFilename;
-			Play_Movie( full_path );
-		}
-	} else if ( event.Event() == CDVerifyEvent::NOT_VERIFIED ) {
-
-		if ( MovieStartupMode == STARTUP_MOVIE_EA || MovieStartupMode == STARTUP_MOVIE_INTRO) {
-			MovieStartupMode = STARTUP_MOVIE_OFF;
-
-			// Goto main menu
-			RenegadeDialogMgrClass::Goto_Location (RenegadeDialogMgrClass::LOC_MAIN_MENU);
-			Deactivate();
-
-		} else {
-			Movie_Done();
-		}
-	}
-
-	PendingMovieFilename = "";
-	IsPending = false;
-	return ;
-}
-
-
 void	MovieGameModeClass::Startup_Movies( void )
 {
+	// Test hook: OPENW3D_PLAY_MOVIE=<name as the campaign writes it> plays that movie at startup, then
+	// goes on to the main menu.
+	if ( const char *test_movie = ::getenv( "OPENW3D_PLAY_MOVIE" ) ) {
+		MovieStartupMode = STARTUP_MOVIE_INTRO;
+		Start_Movie( test_movie );
+		return;
+	}
+
 	if ( SkipAllIntroMovies ) {
 		MovieStartupMode = STARTUP_MOVIE_INTRO;
 		MovieGameModeClass::Movie_Done();

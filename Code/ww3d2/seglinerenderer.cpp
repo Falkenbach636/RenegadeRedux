@@ -934,13 +934,13 @@ void SegLineRendererClass::Render
 
 			if (residual_top_points == 1 && residual_bottom_points == 1) {
 				// Advance both intersections, creating a tristrip segment
-				v_index_array[tidx].I = static_cast<unsigned short>(last_top_vidx);
-				v_index_array[tidx].J = static_cast<unsigned short>(last_bottom_vidx);
-				v_index_array[tidx].K = static_cast<unsigned short>(vidx);
+				v_index_array[tidx].I = static_cast<unsigned int>(last_top_vidx);
+				v_index_array[tidx].J = static_cast<unsigned int>(last_bottom_vidx);
+				v_index_array[tidx].K = static_cast<unsigned int>(vidx);
 				tidx++;
-				v_index_array[tidx].I = static_cast<unsigned short>(last_bottom_vidx);
-				v_index_array[tidx].J = static_cast<unsigned short>(vidx + 1);
-				v_index_array[tidx].K = static_cast<unsigned short>(vidx);
+				v_index_array[tidx].I = static_cast<unsigned int>(last_bottom_vidx);
+				v_index_array[tidx].J = static_cast<unsigned int>(vidx + 1);
+				v_index_array[tidx].K = static_cast<unsigned int>(vidx);
 				tidx++;
 				last_top_vidx = vidx;
 				last_bottom_vidx = vidx + 1;
@@ -976,9 +976,9 @@ void SegLineRendererClass::Render
 				// Exactly one of the pointcounts is greater than one - advance it and draw one triangle
 				if (residual_top_points > 1) {
 					// Draw one triangle (fan segment)
-					v_index_array[tidx].I = static_cast<unsigned short>(last_top_vidx);
-					v_index_array[tidx].J = static_cast<unsigned short>(last_bottom_vidx);
-					v_index_array[tidx].K = static_cast<unsigned short>(vidx);
+					v_index_array[tidx].I = static_cast<unsigned int>(last_top_vidx);
+					v_index_array[tidx].J = static_cast<unsigned int>(last_bottom_vidx);
+					v_index_array[tidx].K = static_cast<unsigned int>(vidx);
 					tidx++;
 					last_bottom_vidx = vidx;
 
@@ -1005,9 +1005,9 @@ void SegLineRendererClass::Render
 					// residual_bottom_points > 1
 
 					// Draw one triangle (fan segment)
-					v_index_array[tidx].I = static_cast<unsigned short>(last_top_vidx);
-					v_index_array[tidx].J = static_cast<unsigned short>(last_bottom_vidx);
-					v_index_array[tidx].K = static_cast<unsigned short>(vidx);
+					v_index_array[tidx].I = static_cast<unsigned int>(last_top_vidx);
+					v_index_array[tidx].J = static_cast<unsigned int>(last_bottom_vidx);
+					v_index_array[tidx].K = static_cast<unsigned int>(vidx);
 					tidx++;
 					last_top_vidx = vidx;
 
@@ -1087,7 +1087,7 @@ void SegLineRendererClass::Render
 		** Render
 		*/
 
-		DynamicVBAccessClass Verts((sorting?BUFFER_TYPE_DYNAMIC_SORTING:BUFFER_TYPE_DYNAMIC_DX8),dynamic_fvf_type,static_cast<unsigned short>(vnum));
+		DynamicVBAccessClass Verts((sorting?BUFFER_TYPE_DYNAMIC_SORTING:BUFFER_TYPE_DYNAMIC_DX8),dynamic_fvf_type,static_cast<unsigned int>(vnum));
 		// Copy in the data to the  VB
 		{
 			DynamicVBAccessClass::WriteLockClass Lock(&Verts);
@@ -1108,11 +1108,11 @@ void SegLineRendererClass::Render
 			}
 		} // copy
 
-		DynamicIBAccessClass ib_access(static_cast<unsigned short>(sorting?BUFFER_TYPE_DYNAMIC_SORTING:BUFFER_TYPE_DYNAMIC_DX8),static_cast<unsigned short>(tidx*3));
+		DynamicIBAccessClass ib_access(static_cast<unsigned int>(sorting?BUFFER_TYPE_DYNAMIC_SORTING:BUFFER_TYPE_DYNAMIC_DX8),static_cast<unsigned int>(tidx*3));
 		{
 			unsigned int i;
 			DynamicIBAccessClass::WriteLockClass lock(&ib_access);
-			unsigned short* inds=lock.Get_Index_Array();
+			unsigned int* inds=lock.Get_Index_Array();
 
 			for (i=0; i<tidx; i++)
 			{
@@ -1129,9 +1129,9 @@ void SegLineRendererClass::Render
 		DX8Wrapper::Set_Shader(shader);
 
 		if (sorting) {
-			SortingRendererClass::Insert_Triangles(obj_sphere,0,static_cast<unsigned short>(tidx),0,static_cast<unsigned short>(vnum));
+			SortingRendererClass::Insert_Triangles(obj_sphere,0,static_cast<unsigned int>(tidx),0,static_cast<unsigned int>(vnum));
 		} else {
-			DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(tidx),0,static_cast<unsigned short>(vnum));
+			DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(tidx),0,static_cast<unsigned int>(vnum));
 		}
 
 		REF_PTR_RELEASE(mat);

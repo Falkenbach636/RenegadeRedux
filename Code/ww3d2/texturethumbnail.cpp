@@ -125,8 +125,9 @@ ThumbnailClass::ThumbnailClass(ThumbnailManagerClass* manager, const StringClass
 {
 	unsigned reduction_factor=3;
 
-	// First, try loading image from a DDS file
-	DDSFileClass dds_file(filename,reduction_factor);
+	// First, try loading image from a DDS file. Thumbnails (and the .thu caches built from
+	// them) always describe the original texture, never an HD replacement.
+	DDSFileClass dds_file(filename,reduction_factor,false);
 	if (dds_file.Is_Available() && dds_file.Load()) {
 		DateTime=dds_file.Get_Date_Time();
 

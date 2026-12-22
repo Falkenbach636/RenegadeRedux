@@ -184,7 +184,7 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 	** one texture channel, and the diffuse color channel (color0). If it does not contain all
 	** these components, the code will fail.
 	*/
-	DynamicVBAccessClass dynamic_vb(buffer_type,dynamic_fvf_type,static_cast<unsigned short>(DynamicMeshVNum));
+	DynamicVBAccessClass dynamic_vb(buffer_type,dynamic_fvf_type,static_cast<unsigned int>(DynamicMeshVNum));
 	const FVFInfoClass &fvf_info = dynamic_vb.FVF_Info();
 
 	{ // scope for lock
@@ -227,18 +227,18 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 	/*
 	** Write index data to index buffers
 	*/
-	DynamicIBAccessClass dynamic_ib(static_cast<unsigned short>(buffer_type),static_cast<unsigned short>(DynamicMeshPNum * 3));
+	DynamicIBAccessClass dynamic_ib(static_cast<unsigned int>(buffer_type),static_cast<unsigned int>(DynamicMeshPNum * 3));
 	const TriIndex *tris = Get_Polygon_Array();
 
 	{ // scope for lock
 
 		DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-		unsigned short * indices = lock.Get_Index_Array();
+		unsigned int * indices = lock.Get_Index_Array();
 		for (int i=0; i < DynamicMeshPNum; i++)
 		{
-			indices[i*3 + 0] = (unsigned short)tris[i][0];
-			indices[i*3 + 1] = (unsigned short)tris[i][1];
-			indices[i*3 + 2] = (unsigned short)tris[i][2];
+			indices[i*3 + 0] = (unsigned int)tris[i][0];
+			indices[i*3 + 1] = (unsigned int)tris[i][1];
+			indices[i*3 + 2] = (unsigned int)tris[i][2];
 		}
 
 	} // end scope for lock
@@ -261,10 +261,10 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 		*/
 
 		// The vertex index range used
-		unsigned short min_vert_idx = static_cast<unsigned short>(DynamicMeshVNum - 1);
-		unsigned short max_vert_idx = 0;
-		unsigned short start_tri_idx = 0;
-		unsigned short cur_tri_idx = 0;
+		unsigned int min_vert_idx = static_cast<unsigned int>(DynamicMeshVNum - 1);
+		unsigned int max_vert_idx = 0;
+		unsigned int start_tri_idx = 0;
+		unsigned int cur_tri_idx = 0;
 
 		bool done = false;
 		bool texture_changed = false;
@@ -327,10 +327,10 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 		// If no texture, shader or material arrays for this pass just draw and go to next pass
 		if (!texture_array0 && !texture_array1 && !material_array && !shader_array) {
 			if (buffer_type==BUFFER_TYPE_DYNAMIC_SORTING) {
-				SortingRendererClass::Insert_Triangles(sphere,0, static_cast<unsigned short>(DynamicMeshPNum), 0, static_cast<unsigned short>(DynamicMeshVNum));
+				SortingRendererClass::Insert_Triangles(sphere,0, static_cast<unsigned int>(DynamicMeshPNum), 0, static_cast<unsigned int>(DynamicMeshVNum));
 			}
 			else {
-				DX8Wrapper::Draw_Triangles(0, static_cast<unsigned short>(DynamicMeshPNum), 0, static_cast<unsigned short>(DynamicMeshVNum));
+				DX8Wrapper::Draw_Triangles(0, static_cast<unsigned int>(DynamicMeshPNum), 0, static_cast<unsigned int>(DynamicMeshVNum));
 			}
 			continue;
 		}
@@ -339,13 +339,13 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 
 			// Add vertex indices of tri[cur_tri_idx] to min_vert_idx, max_vert_idx
 			const TriIndex &tri = tris[cur_tri_idx];
-			unsigned short min_idx = (unsigned short)std::min(std::min(tri.I, tri.J), tri.K);
-			unsigned short max_idx = (unsigned short)std::max(std::max(tri.I, tri.J), tri.K);
+			unsigned int min_idx = (unsigned int)std::min(std::min(tri.I, tri.J), tri.K);
+			unsigned int max_idx = (unsigned int)std::max(std::max(tri.I, tri.J), tri.K);
 			min_vert_idx = std::min(min_vert_idx, min_idx);
 			max_vert_idx = std::max(max_vert_idx, max_idx);
 
 			// Check the next triangle to see if the current run has ended.
-			unsigned short next_tri_idx = cur_tri_idx + 1;
+			unsigned int next_tri_idx = cur_tri_idx + 1;
 			done = next_tri_idx >= DynamicMeshPNum;
 			if (done) {
 				texture_changed = false;
@@ -377,7 +377,7 @@ void DynamicMeshModel::Render(RenderInfoClass & /*rinfo*/)
 						1 + max_vert_idx - min_vert_idx);
 				}
 				start_tri_idx = next_tri_idx;
-				min_vert_idx = static_cast<unsigned short>(DynamicMeshVNum - 1);
+				min_vert_idx = static_cast<unsigned int>(DynamicMeshVNum - 1);
 				max_vert_idx = 0;
 				if (texture_changed) DX8Wrapper::Set_Texture(0,texture_array0[next_tri_idx]);
 				if (texture1_changed) DX8Wrapper::Set_Texture(1,texture_array1[next_tri_idx]);
@@ -476,19 +476,19 @@ bool DynamicMeshClass::End_Vertex()
 		// set vertex indices
 		TriIndex *poly = &(Model->Get_Non_Const_Polygon_Array())[PolyCount];
 		if (TriMode == TRI_MODE_STRIPS) {
-			(*poly)[0] = static_cast<unsigned short>(VertCount-3);
-			(*poly)[1] = static_cast<unsigned short>(VertCount-2);
-			(*poly)[2] = static_cast<unsigned short>(VertCount-1);
+			(*poly)[0] = static_cast<unsigned int>(VertCount-3);
+			(*poly)[1] = static_cast<unsigned int>(VertCount-2);
+			(*poly)[2] = static_cast<unsigned int>(VertCount-1);
 
 			// for every other tri, reverse vertex order
 			if (Flip_Face()) {
-				(*poly)[1] = static_cast<unsigned short>(VertCount-1);
-				(*poly)[2] = static_cast<unsigned short>(VertCount-2);
+				(*poly)[1] = static_cast<unsigned int>(VertCount-1);
+				(*poly)[2] = static_cast<unsigned int>(VertCount-2);
 			}
 		} else {
-			(*poly)[0] = static_cast<unsigned short>(FanVertex);
-			(*poly)[1] = static_cast<unsigned short>(VertCount-2);
-			(*poly)[2] = static_cast<unsigned short>(VertCount-1);
+			(*poly)[0] = static_cast<unsigned int>(FanVertex);
+			(*poly)[1] = static_cast<unsigned int>(VertCount-2);
+			(*poly)[2] = static_cast<unsigned int>(VertCount-1);
 		}
 
 		// check each pass

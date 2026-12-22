@@ -262,6 +262,7 @@ void cDiagnostics::Render(void)
 	}
 
 	PRenderer->Reset();
+	PRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());	// OpenW3D: follow a live resolution change
 
 	DiagnosticY = 75;
 

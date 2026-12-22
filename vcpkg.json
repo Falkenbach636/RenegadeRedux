@@ -10,6 +10,13 @@
     "qtbase",
     "qttools",
     "qtimageformats",
-    "qtsvg"
+    "qtsvg",
+    "volk",
+    "vulkan-headers",
+    "vulkan-memory-allocator",
+    {
+      "name": "glslang",
+      "features": [ "tools" ]
+    }
   ]
 }

@@ -313,34 +313,49 @@ void PhysClass::Update_Sun_Status(void)
 
 	Vector3 sunlight;
 	scene->Get_Sun_Light_Vector(&sunlight);
-	Vector3 center = Model->Get_Bounding_Sphere().Center;
 
+	auto sees_sun = [&](const Vector3 &point) {
 // FIXME (gth) Need a collision group for sun-rays
-	CastResultStruct sunresult;
-	LineSegClass sunray(center,center - sunlight * SUN_CHECK_DISTANCE);
-	PhysRayCollisionTestClass sunraytest(sunray,&sunresult,0,COLLISION_TYPE_PROJECTILE);
-	sunraytest.CheckStaticObjs = true;
-	sunraytest.CheckDynamicObjs = false;
+		CastResultStruct sunresult;
+		LineSegClass sunray(point,point - sunlight * SUN_CHECK_DISTANCE);
+		PhysRayCollisionTestClass sunraytest(sunray,&sunresult,0,COLLISION_TYPE_PROJECTILE);
+		sunraytest.CheckStaticObjs = true;
+		sunraytest.CheckDynamicObjs = false;
+		scene->Cast_Ray(sunraytest);
+
+		// if the ray hits a static object which is casting a projected shadow, ignore that object
+		// and check again.
+		if (	(sunresult.Fraction < 1.0f) &&
+				(sunraytest.CollidedPhysObj != nullptr) )
+		{
+			PhysClass * obj = sunraytest.CollidedPhysObj;
+			if (obj->Is_Casting_Shadow()) {
+				obj->Inc_Ignore_Counter();
+				sunresult.Reset();
+				scene->Cast_Ray(sunraytest);
+				obj->Dec_Ignore_Counter();
+			}
+		}
+		return sunresult.Fraction == 1.0f;
+	};
 
 	Inc_Ignore_Counter();
-	scene->Cast_Ray(sunraytest);
-
-	// if the ray hits a static object which is casting a projected shadow, ignore that object
-	// and check again.
-	if (	(sunresult.Fraction < 1.0f) &&
-			(sunraytest.CollidedPhysObj != nullptr) )
-	{
-		PhysClass * obj = sunraytest.CollidedPhysObj;
-		if (obj->Is_Casting_Shadow()) {
-			obj->Inc_Ignore_Counter();
-			sunresult.Reset();
-			scene->Cast_Ray(sunraytest);
-			obj->Dec_Ignore_Counter();
+	bool in_sun = sees_sun(Model->Get_Bounding_Sphere().Center);
+	if (!in_sun && DX8Wrapper::Has_Ray_Traced_Shadows()) {
+		// Ray traced shadows remove the sun per pixel. One ray from the centre would switch the whole
+		// object between sunlit and unlit as it crosses a shadow edge (a vehicle half in a building's
+		// shadow flickers while it moves), so it keeps the sun while any corner of its box sees it.
+		const AABoxClass &box = Model->Get_Bounding_Box();
+		for (int corner = 0; corner < 8 && !in_sun; ++corner) {
+			const Vector3 point(box.Center.X + ((corner & 1) ? 0.8f : -0.8f) * box.Extent.X,
+				box.Center.Y + ((corner & 2) ? 0.8f : -0.8f) * box.Extent.Y,
+				box.Center.Z + ((corner & 4) ? 0.8f : -0.8f) * box.Extent.Z);
+			in_sun = sees_sun(point);
 		}
 	}
 	Dec_Ignore_Counter();
 
-	Enable_Is_In_The_Sun(sunresult.Fraction == 1.0f);
+	Enable_Is_In_The_Sun(in_sun);
 }
 
 void PhysClass::Push_Effects(RenderInfoClass & rinfo)
@@ -414,7 +429,7 @@ void PhysClass::Push_Effects(RenderInfoClass & rinfo)
 				DynamicIBAccessClass ibaccess(BUFFER_TYPE_DYNAMIC_DX8,2*3);
 				{
 					DynamicIBAccessClass::WriteLockClass lock(&ibaccess);
-					unsigned short * indices = lock.Get_Index_Array();
+					unsigned int * indices = lock.Get_Index_Array();
 
 					indices[0] = 0;
 					indices[1] = 1;

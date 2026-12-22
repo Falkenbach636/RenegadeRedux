@@ -100,6 +100,11 @@ namespace
 		if (cPathUtil::PathExists(portable_config)) {
 			return portable_config;
 		}
+		// OpenW3D: an openw3d.ini next to the game also makes it portable (no --ini / start script needed).
+		const std::filesystem::path portable_ini = executable_dir / "openw3d.ini";
+		if (cPathUtil::PathExists(portable_ini)) {
+			return portable_ini;
+		}
 
 #if defined(OPENW3D_WIN32) || defined(OPENW3D_SDL3)
 		std::filesystem::path config_dir =

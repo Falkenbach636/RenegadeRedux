@@ -63,9 +63,12 @@
 #include "humanphys.h"
 #include "persistfactory.h"
 #include "combatchunkid.h"
+#include "transientlights.h"
+#include "light.h"
 #include "simpledefinitionfactory.h"
 #include "wwhack.h"
 #include "explosion.h"
+#include "debrismgr.h"
 #include "surfaceeffects.h"
 #include "bitpackids.h"
 #include "wwprofile.h"
@@ -513,6 +516,7 @@ void	VehicleGameObj::Init( const VehicleGameObjDef & definition )
 	Init_Wheel_Effects();
 	Create_And_Destroy_Transitions();
 	Update_Damage_Meshes();
+	DebrisManager::Register_Vehicle_Explosion( definition.KilledExplosion );
 
 	//
 	// Refine the app packet type if this is a turret
@@ -659,6 +663,7 @@ void	VehicleGameObj::On_Post_Load( void )
 	SmartGameObj::On_Post_Load();
 	Create_And_Destroy_Transitions();
 	Update_Damage_Meshes();
+	DebrisManager::Register_Vehicle_Explosion( Get_Definition().KilledExplosion );
 
 	// For some reason???  some vehicles come in with an anim control, but no model in the anim control.
 	if ( Get_Anim_Control() != nullptr && Get_Anim_Control()->Peek_Model() == nullptr ) {
@@ -1461,11 +1466,48 @@ void	VehicleGameObj::Think( void )
 
 static const char * _post_profile_name = "Vehicle PostThink";
 
+/*
+** OpenW3D: with the engine on, the headlights light what is in front of the vehicle (one beam from between
+** its HEADLIGHT bones). Strong at night, faint by day.
+*/
+void	VehicleGameObj::Update_Headlight_Beam( RenderObjClass * model )
+{
+	if ( !Is_Engine_Enabled() || Is_Stealthed() || model->Is_Not_Hidden_At_All() == false ) {
+		return;
+	}
+	Vector3 pos( 0, 0, 0 );
+	int lamps = 0;
+	static const char * const bones[] = { "HEADLIGHT00", "HEADLIGHT01", "HEADLIGHT" };
+	for ( int i = 0; i < 3; i++ ) {
+		const int bone = model->Get_Bone_Index( bones[i] );
+		if ( bone > 0 ) {
+			pos += model->Get_Bone_Transform( bone ).Get_Translation();
+			lamps++;
+		}
+	}
+	if ( lamps == 0 ) {
+		return;
+	}
+	const Matrix3D & tm = model->Get_Transform();
+	const Vector3 forward = tm.Get_X_Vector();
+	Vector3 direction = forward - tm.Get_Z_Vector() * 0.12f;	// dipped
+	direction.Normalize();
+
+	const float strength = TransientLights::Get_Headlight_Need() * 4.0f;
+	if ( strength <= 0.05f ) {
+		return;		// broad daylight: the beam wouldn't show
+	}
+	TransientLights::Add_Headlight( this, pos / float( lamps ) + forward * 0.15f, direction, Vector3( 1.0f, 0.93f, 0.78f ) * strength, 38.0f );
+}
+
 void	VehicleGameObj::Post_Think( void )
 {
 {	WWPROFILE( _post_profile_name );
 	RenderObjClass * model = Peek_Model();
 	WWASSERT( model );
+	if ( model != nullptr ) {
+		Update_Headlight_Beam( model );
+	}
 
 	for ( int i = 0; i < SeatOccupants.Length(); i++ ) {
 		if ( SeatOccupants[i] != nullptr ) {
@@ -1476,6 +1518,10 @@ void	VehicleGameObj::Post_Think( void )
 				Matrix3D seat = model->Get_Bone_Transform( seat_bone_index );
 				if ( !SeatOccupants[i]->In_Transition() ) {
 					SeatOccupants[i]->Set_Transform( seat );
+				}
+				// OpenW3D: see-through windows: whoever sits inside is visible (not the player's own head in first person).
+				if ( Has_Visible_Cabin() && Get_Definition().OccupantsVisible == false && SeatOccupants[i]->Peek_Model() != nullptr ) {
+					SeatOccupants[i]->Peek_Model()->Set_Hidden( SeatOccupants[i] == COMBAT_STAR && CombatManager::Is_First_Person() );
 				}
 			} else {
 				Debug_Say(( "No Seat bone %s\n", bone_name ));

@@ -299,6 +299,7 @@ protected:
 
 	bool						VehicleDelivered;
 
+	void						Update_Headlight_Beam( RenderObjClass * model );	// OpenW3D
 	bool						DriverIsGunner;
 
 	static bool				DefaultDriverIsGunner;

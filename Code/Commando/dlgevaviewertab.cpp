@@ -35,6 +35,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "dlgevaviewertab.h"
+#include <algorithm>
+#include <cstdlib>
 
 #include "mapctrl.h"
 #include "combat.h"
@@ -133,8 +135,11 @@ EvaViewerTabClass::On_Init_Dialog (void)
 	//	Select and view the first entry by default
 	//
 	if (total_obj_count > 0) {
-		ListCtrl->Set_Curr_Sel (0);
-		View_Entry (0);
+		// OPENW3D_CAPTURE_EVA_ENTRY=n (test hook): show entry n instead of the first one.
+		const char *entry_env = getenv ("OPENW3D_CAPTURE_EVA_ENTRY");
+		const int first = entry_env ? std::min (std::max (atoi (entry_env), 0), total_obj_count - 1) : 0;
+		ListCtrl->Set_Curr_Sel (first);
+		View_Entry (first);
 	} else {
 
 		if (AffiliationCtrl != nullptr) {

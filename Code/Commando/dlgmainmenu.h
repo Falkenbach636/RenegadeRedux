@@ -87,6 +87,17 @@ public:
 	static void							Display (void);
 	static MainMenuDialogClass *	Get_Instance (void)	{ return _TheInstance; }
 
+	//	Most recently constructed main menu that still exists (nullptr if none).
+	//	Note: _TheInstance above is never assigned (as in the original code), so Display()
+	//	always creates a new menu; this pointer is tracked separately to keep that behavior.
+	static MainMenuDialogClass *	Get_Current (void)	{ return _CurrentInstance; }
+
+	//
+	//	Starts a Multiplayer Practice (skirmish) game on the given map (e.g. "C&C_Field.mix").
+	//	Used by the menu button and by the render capture harness.
+	//
+	void			Start_Practice_Map (const StringClass &mapname);
+
 protected:
 
 	////////////////////////////////////////////////////////////////
@@ -110,6 +121,7 @@ private:
 	static bool			Animated;
 
 	static MainMenuDialogClass *	_TheInstance;
+	static MainMenuDialogClass *	_CurrentInstance;
 };
 
 

@@ -49,6 +49,7 @@
 #include "shader.h"
 #include "vector3.h"
 #include	"vector3i.h"
+#include <vector>
 #include "vertmaterial.h"
 #include "wwdebug.h"
 
@@ -203,6 +204,8 @@ class CloudLayerClass : public VisibilityClass
 		void Configure (const Vector3 &warmdirection);
 		void Configure (const Vector3 &warmcolor, const Vector3 &coldcolor, const Vector3 &warmdirection);
 		void Configure (float alpha, float cloudintensity, float horizonintensity);
+		Vector3 Get_Warm_Color() {return (WarmColor * CloudIntensity);}
+		Vector3 Get_Cold_Color() {return (ColdColor * CloudIntensity);}
 
 		void Render();
 
@@ -289,6 +292,8 @@ class LightningBoltClass : public VisibilityClass, public SegmentedLineClass
 
 		BranchStruct *Branches;
 		int			  BranchCount;
+		std::vector<Vector3> CoarsePoints;	// the random walk (the glow follows it)
+		std::vector<Vector3> FinePoints;		// with the jagged detail (the bolt)
 };
 
 
@@ -300,6 +305,7 @@ class LightningClass
 
 		bool Update (Matrix3D &t, Vector3 &additivecolor, SoundEnvironmentClass *soundenvironment);
 		void Render (RenderInfoClass &rinfo);
+		void Hold() {Time = 0; PlayedThunder = true;}	// test hook: stay at the first, brightest flash
 
 	private:
 
@@ -311,6 +317,7 @@ class LightningClass
 		unsigned				  Time;
 		unsigned				  ThunderDelayTime;
 		Vector3				  ThunderPosition;
+		Vector3				  SkyDirection;		// unit vector from the camera to the bolt's source
 		const char			 *ThunderSampleName;
 		bool					  PlayedThunder;
 };
@@ -359,6 +366,8 @@ class	SkyClass : public RenderObjClass
 		void				 Set_Color();
 		Vector3			 Get_Color()  {return (Color);}
 		SkyObjectClass *Get_Sun()	  {return (Sun);}
+		Vector3			 Get_Horizon_Color() {return (Haze->Get_Horizon_Color());}
+		void				 Get_Cloud_Colors (Vector3 &warm, Vector3 &cold) {warm = CloudLayer0->Get_Warm_Color(); cold = CloudLayer0->Get_Cold_Color();}
 
 		void Set_Light_Direction (const Vector3 &sundirection, const Vector3 &moondirection);
 		void Set_Time_Of_Day (unsigned hours, unsigned minutes);
@@ -489,6 +498,7 @@ class	BackgroundMgrClass : public SaveLoadSubSystemClass, public NetworkObjectCl
 		static bool Load_Dynamic (ChunkLoadClass &cload);
 		static bool Load_Dynamic_Micro_Chunks (ChunkLoadClass &cload);
 
+		static SkyClass *Peek_Sky() {return (_Sky);}
 		static Vector3 Get_Clear_Color()
 		{
 			if (_Sky != nullptr) {

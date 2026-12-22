@@ -646,6 +646,12 @@ void DazzleRenderObjClass::Init_From_INI(const INIClass* ini)
 		tp=ini->Get_Point(section_name,DAZZLE_COLOR_STRING,TPoint3D<float>(1.0f,1.0f,1.0f));
 		dic.dazzle_color=reinterpret_cast<const Vector3&>(tp);
 
+		// OpenW3D: the shipped dazzle.ini has the vehicles' headlights and brake lights switched off (colour 0,0,0).
+		if (dic.dazzle_color.Length2() == 0.0f) {
+			if (stricmp(section_name,"REN_HEADLIGHT") == 0) dic.dazzle_color.Set(0.75f,0.69f,0.57f);
+			if (stricmp(section_name,"REN_BRAKELIGHT") == 0) dic.dazzle_color.Set(1.0f,0.08f,0.04f);
+		}
+
 		tp=ini->Get_Point(section_name,HALO_COLOR_STRING,TPoint3D<float>(1.0f,1.0f,1.0f));
 		dic.halo_color=reinterpret_cast<const Vector3&>(tp);
 
@@ -1052,7 +1058,7 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 		lens_max_verts=4*lensflare->lic.flare_count;
 	}
 
-	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned short>(vertex_count*2+lens_max_verts));
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned int>(vertex_count*2+lens_max_verts));
 	{
 		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
 		VertexFormatXYZNDUV2* verts=lock.Get_Formatted_Vertex_Array();
@@ -1179,10 +1185,10 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 
 	DX8Wrapper::Set_Vertex_Buffer(vb_access);
 
-	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(poly_count*3));
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(poly_count*3));
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&ib_access);
-		unsigned short* inds=lock.Get_Index_Array();
+		unsigned int* inds=lock.Get_Index_Array();
 
 		// Proceed two polygons at a time
 		for (int a=0;a<poly_count/2;a++) {
@@ -1200,12 +1206,12 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,Matrix4(true));
 
 	if (halo_poly_count) {
-		DX8Wrapper::Set_Index_Buffer(ib_access,static_cast<unsigned short>(dazzle_vertex_count));
+		DX8Wrapper::Set_Index_Buffer(ib_access,static_cast<unsigned int>(dazzle_vertex_count));
 		DX8Wrapper::Set_Shader(default_halo_shader);
 		DX8Wrapper::Set_Texture(0,types[type]->Get_Halo_Texture());
 		SphereClass sphere(Get_Position(),0.1f);
 
-		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(halo_poly_count),0,static_cast<unsigned short>(vertex_count));
+		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(halo_poly_count),0,static_cast<unsigned int>(vertex_count));
 	}
 
 	if (dazzle_poly_count) {
@@ -1213,15 +1219,15 @@ void DazzleRenderObjClass::Render_Dazzle(CameraClass* camera)
 		DX8Wrapper::Set_Shader(default_dazzle_shader);
 		DX8Wrapper::Set_Texture(0,types[type]->Get_Dazzle_Texture());
 		SphereClass sphere(Vector3(0.0f,0.0f,0.0f),0.0f);
-		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(dazzle_poly_count),0,static_cast<unsigned short>(vertex_count));
+		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(dazzle_poly_count),0,static_cast<unsigned int>(vertex_count));
 	}
 
 	if (lensflare_poly_count) {
-		DX8Wrapper::Set_Index_Buffer(ib_access,static_cast<unsigned short>(dazzle_vertex_count+halo_vertex_count));
+		DX8Wrapper::Set_Index_Buffer(ib_access,static_cast<unsigned int>(dazzle_vertex_count+halo_vertex_count));
 		DX8Wrapper::Set_Shader(default_dazzle_shader);
 		DX8Wrapper::Set_Texture(0,lensflare->Get_Texture());
 		SphereClass sphere(Vector3(0.0f,0.0f,0.0f),0.0f);
-		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(lensflare_poly_count),0,static_cast<unsigned short>(vertex_count));
+		DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(lensflare_poly_count),0,static_cast<unsigned int>(vertex_count));
 	}
 
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,old_projection_transform);

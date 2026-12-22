@@ -91,12 +91,20 @@ bool WWUIInputClass::ProcessMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
 	switch (msg) {
 		case WM_KEYDOWN:
-			return DialogMgrClass::On_Key_Down(int(wParam), int(lParam));
-			break;
+		{
+			const bool handled = DialogMgrClass::On_Key_Down(int(wParam), int(lParam));
+			if (wParam == VK_ESCAPE) {
+				WWUI_Menu_Trace("WM_KEYDOWN Escape lParam %08lx%s handled %d dialogs %d", (unsigned long)lParam,
+					(lParam & 0x40000000) ? " (auto-repeat)" : "", int(handled), DialogMgrClass::Get_Dialog_Count());
+			}
+			return handled;
+		}
 
 		case WM_KEYUP:
+			if (wParam == VK_ESCAPE) {
+				WWUI_Menu_Trace("WM_KEYUP Escape dialogs %d", DialogMgrClass::Get_Dialog_Count());
+			}
 			return DialogMgrClass::On_Key_Up(int(wParam));
-			break;
 
 		case WM_CHAR:
 			DialogMgrClass::On_Unicode_Char((unichar_t)wParam);

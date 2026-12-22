@@ -613,6 +613,11 @@ void 	WeaponViewClass::Think()
 	}
 }
 
+RenderObjClass *	WeaponViewClass::Peek_Model()
+{
+	return HandsPhysObj != nullptr ? HandsPhysObj->Peek_Model() : nullptr;
+}
+
 Vector3	WeaponViewClass::Get_Muzzle_Pos()
 {
 	if ( WeaponModel ) {

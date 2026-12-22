@@ -441,7 +441,7 @@ void SphereRenderObjClass::render_sphere()
 	DX8Wrapper::Set_Texture(0,SphereTexture);
 	DX8Wrapper::Set_Material(SphereMaterial);
 
-	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_SORTING,dynamic_fvf_type,static_cast<unsigned short>(mesh.Vertex_ct));
+	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_SORTING,dynamic_fvf_type,static_cast<unsigned int>(mesh.Vertex_ct));
 	{
 		DynamicVBAccessClass::WriteLockClass Lock(&vb);
 		VertexFormatXYZNDUV2 *fva = Lock.Get_Formatted_Vertex_Array();
@@ -470,10 +470,10 @@ void SphereRenderObjClass::render_sphere()
 		}
 	}
 
-	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_SORTING,static_cast<unsigned short>(mesh.face_ct*3));
+	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_SORTING,static_cast<unsigned int>(mesh.face_ct*3));
 	{
 		DynamicIBAccessClass::WriteLockClass Lock(&ib);
-		unsigned short *mem=Lock.Get_Index_Array();
+		unsigned int *mem=Lock.Get_Index_Array();
 		for (int i=0; i<mesh.face_ct; i++)
 		{
 			mem[3*i]=mesh.tri_poly[i].I;
@@ -486,7 +486,7 @@ void SphereRenderObjClass::render_sphere()
 	DX8Wrapper::Set_Index_Buffer(ib,0);
 
 #if (STATIC_SORT_SPHERES)
-	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(mesh.face_ct),0,static_cast<unsigned short>(mesh.Vertex_ct));
+	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(mesh.face_ct),0,static_cast<unsigned int>(mesh.Vertex_ct));
 #else
 	SortingRendererClass::Insert_Triangles(
 		Get_Bounding_Sphere(),
@@ -1511,9 +1511,9 @@ void SphereMeshClass::Generate(float radius, int slices, int stacks)
 		// IJK
 		for(int fidx=0; fidx < (strip_size - 2); fidx++) {
 
-			out->I = static_cast<unsigned short>(in[0]);
-			out->J = static_cast<unsigned short>(in[1]);
-			out->K = static_cast<unsigned short>(in[2]);
+			out->I = static_cast<unsigned int>(in[0]);
+			out->J = static_cast<unsigned int>(in[1]);
+			out->K = static_cast<unsigned int>(in[2]);
 
 			out++;
 			in++;
@@ -1521,9 +1521,9 @@ void SphereMeshClass::Generate(float radius, int slices, int stacks)
 			fidx++;
 			if (fidx >= (strip_size-2)) break;
 
-			out->I = static_cast<unsigned short>(in[0]);
-			out->J = static_cast<unsigned short>(in[2]);
-			out->K = static_cast<unsigned short>(in[1]);
+			out->I = static_cast<unsigned int>(in[0]);
+			out->J = static_cast<unsigned int>(in[2]);
+			out->K = static_cast<unsigned int>(in[1]);
 			out++;
 			in++;
 
@@ -1542,9 +1542,9 @@ void SphereMeshClass::Generate(float radius, int slices, int stacks)
 
 		for (int fidx=0; fidx < (fan_size - 2); fidx++) {
 
-			out->I = static_cast<unsigned short>(base_idx[0]);
-			out->J = static_cast<unsigned short>(in[2]);
-			out->K = static_cast<unsigned short>(in[1]);
+			out->I = static_cast<unsigned int>(base_idx[0]);
+			out->J = static_cast<unsigned int>(in[2]);
+			out->K = static_cast<unsigned int>(in[1]);
 
 			in++;
 			out++;

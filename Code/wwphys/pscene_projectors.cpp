@@ -726,7 +726,8 @@ void PhysicsSceneClass::Apply_Projectors
 	TexProjListClass rt_projector_list;
 	unsigned int count = 0;
 
-	if (DynamicProjectorsEnabled) {
+	// Ray traced sun shadows (Vulkan) replace the projected shadows of dynamic objects.
+	if (DynamicProjectorsEnabled && !DX8Wrapper::Has_Ray_Traced_Shadows()) {
 
 		/*
 		** Collect the visible dynamic projectors
@@ -828,7 +829,7 @@ void PhysicsSceneClass::Apply_Projectors
 		it.Next();
 	}
 
-	DX8Wrapper::Set_Render_Target((IDirect3DSurface9 *)nullptr);
+	DX8Wrapper::Set_Render_Target((RhiSurface *)nullptr);
 }
 
 void PhysicsSceneClass::Apply_Projector_To_Objects
@@ -980,7 +981,7 @@ static void Create_Render_Target_Test(TextureClass* render_target)
 	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,polygon_count*3);
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&ib_access);
-		unsigned short* inds=lock.Get_Index_Array();
+		unsigned int* inds=lock.Get_Index_Array();
 
 		for (int i=0;i<polygon_count*3;++i) {
 			*inds++=short(i);
@@ -1005,7 +1006,7 @@ static void Create_Render_Target_Test(TextureClass* render_target)
 //	WW3D::Render(*model,*context);
 	WW3D::End_Render(false);
 
-	DX8Wrapper::Set_Render_Target((IDirect3DSurface9 *)nullptr);
+	DX8Wrapper::Set_Render_Target((RhiSurface *)nullptr);
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,old_projection_transform);
 	DX8Wrapper::Set_Transform(D3DTS_VIEW,old_view_transform);
 	DX8Wrapper::Set_Transform(D3DTS_WORLD,old_world_transform);
@@ -1197,7 +1198,7 @@ void PhysicsSceneClass::Generate_Static_Shadow_Projectors(void)
 			Setup_Static_Directional_Shadow(*obj,sunvector,render_target);
 		}
 
-		DX8Wrapper::Set_Render_Target((IDirect3DSurface9 *)nullptr);
+		DX8Wrapper::Set_Render_Target((RhiSurface *)nullptr);
 		REF_PTR_RELEASE(render_target);
 	}
 	StaticProjectorsDirty=false;

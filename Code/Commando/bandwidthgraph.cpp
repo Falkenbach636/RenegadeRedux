@@ -225,6 +225,10 @@ cBandwidthGraph::Think
 
 	PTextRenderer->Reset();
 
+	// OpenW3D: follow a live resolution change (rebuilt every frame anyway)
+	PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+	BarWidth = Render2DClass::Get_Screen_Resolution().Width() / 10.0f;
+
 	//
 	// Draw the scale at the top
 	//

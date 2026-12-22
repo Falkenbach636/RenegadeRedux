@@ -293,11 +293,11 @@ ScreenCursorClass::Render (RenderInfoClass & /* rinfo */)
 	DynamicIBAccessClass ibaccess(BUFFER_TYPE_DYNAMIC_SORTING,FACE_COUNT*3);
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&ibaccess);
-		unsigned short * indices = lock.Get_Index_Array();
+		unsigned int * indices = lock.Get_Index_Array();
 		for (int i=0; i<FACE_COUNT; i++) {
-			indices[3*i+0] = (unsigned short)m_Triangles[i][0];
-			indices[3*i+1] = (unsigned short)m_Triangles[i][1];
-			indices[3*i+2] = (unsigned short)m_Triangles[i][2];
+			indices[3*i+0] = (unsigned int)m_Triangles[i][0];
+			indices[3*i+1] = (unsigned int)m_Triangles[i][1];
+			indices[3*i+2] = (unsigned int)m_Triangles[i][2];
 		}
 	}
 

@@ -26,6 +26,7 @@
 #include "useroptions.h"
 
 #include "_globals.h"
+#include "hdtexture.h"
 #include "wwdebug.h"
 #include "player.h"
 #include "cnetwork.h"
@@ -50,6 +51,16 @@
 #include "openw3d.h"
 #include "useroptions.h"
 #include "pathutil.h"
+#include "rendercapture.h"
+#include "rhi/rhi.h"
+#include "ccamera.h"
+#include "pscene.h"
+#include "WWAudio.h"
+#include "directinput.h"
+#include "debrismgr.h"
+#include "decalmsh.h"
+#include "timemgr.h"
+#include "render2d.h"
 
 //
 // Class statics
@@ -77,6 +88,38 @@ cRegistryBool		cUserOptions::DoneClientBandwidthTest(			APPLICATION_SUB_KEY_NAME
 
 
 cRegistryInt cUserOptions::PreferredLanNic(						APPLICATION_SUB_KEY_NAME_NETOPTIONS, "PreferredLanNic",					0);
+cRegistryInt cUserOptions::Upscaler(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"Upscaler",								0);
+cRegistryInt cUserOptions::RayTracedShadows(					APPLICATION_SUB_KEY_NAME_OPTIONS,	"RayTracedShadows",					0);
+cRegistryInt cUserOptions::RayTracedAO(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"RayTracedAO",						0);
+cRegistryInt cUserOptions::RayTracedReflections(					APPLICATION_SUB_KEY_NAME_OPTIONS,	"RayTracedReflections",				0);
+cRegistryInt cUserOptions::RayTracedGI(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"RayTracedGI",						0);
+cRegistryInt cUserOptions::RayTracedRelight(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"RayTracedRelight",						0);
+cRegistryInt cUserOptions::BumpMaps(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"BumpMaps",							0);
+cRegistryInt cUserOptions::SmoothSilhouettes(						APPLICATION_SUB_KEY_NAME_OPTIONS,	"SmoothSilhouettes",					0);
+cRegistryInt cUserOptions::SoftParticles(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"SoftParticles",						0);
+cRegistryInt cUserOptions::VolumetricFog(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"VolumetricFog",						0);
+cRegistryInt cUserOptions::VolumetricSmoke(						APPLICATION_SUB_KEY_NAME_OPTIONS,	"VolumetricSmoke",					1);
+cRegistryInt cUserOptions::DynamicLights(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DynamicLights",						0);
+cRegistryInt cUserOptions::EmissiveLights(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"EmissiveLights",						0);
+cRegistryInt cUserOptions::Water(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Water",								0);
+cRegistryInt cUserOptions::Grass(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Grass",								1);
+cRegistryInt cUserOptions::FieldOfView(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"FieldOfView",							0);
+cRegistryInt cUserOptions::HudScale(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"HudScale",								100);
+cRegistryInt cUserOptions::MotionBlur(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"MotionBlur",							0);
+cRegistryInt cUserOptions::DepthOfField(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DepthOfField",							0);
+cRegistryInt cUserOptions::DrawDistance(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DrawDistance",							100);
+cRegistryInt cUserOptions::MaxLodDetail(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"MaxLodDetail",							0);
+cRegistryInt cUserOptions::Reflex(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Reflex",								0);
+cRegistryInt cUserOptions::RawMouse(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"RawMouse",								0);
+cRegistryInt cUserOptions::LockMouse(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"LockMouse",							1);	// OpenW3D: lock mouse to window in menus
+cRegistryInt cUserOptions::HeadphoneAudio(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"HeadphoneAudio",						0);
+cRegistryInt cUserOptions::Reverb(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Reverb",								0);
+cRegistryInt cUserOptions::Debris(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Debris",								0);
+cRegistryInt cUserOptions::LitDecals(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"LitDecals",							0);
+cRegistryInt cUserOptions::MaxFps(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"MaxFps",								0);
+cRegistryInt cUserOptions::Hdr(										APPLICATION_SUB_KEY_NAME_OPTIONS,	"HDR",									0);
+cRegistryInt cUserOptions::HDTexturesOption(						APPLICATION_SUB_KEY_NAME_OPTIONS,	"HDTextures",						1);
+cRegistryInt cUserOptions::RenderScalePercent(					APPLICATION_SUB_KEY_NAME_OPTIONS,	"RenderScalePercent",				100);
 cRegistryInt cUserOptions::NetUpdateRate(							APPLICATION_SUB_KEY_NAME_NETOPTIONS, "NetUpdateRate",						10);
 cRegistryFloat cUserOptions::ClientHintFactor(					APPLICATION_SUB_KEY_NAME_NETOPTIONS, "ClientHintFactor",					10.0f);
 cRegistryFloat cUserOptions::MaxFacingPenalty(					APPLICATION_SUB_KEY_NAME_NETOPTIONS, "MaxFacingPenalty",					0.3f);
@@ -96,12 +139,246 @@ cUserOptions::ParseResult cUserOptions::Parse_Command_Line(int argc, char *argv[
 	// Resolve the config file path before later arguments can change the working directory.
 	OpenW3D::Get_Config_File_Path();
 
+	// Upscaler settings from the video options; --upscaler / --render-scale below override them.
+	{
+		const int upscaler = Upscaler.Get();
+		if (upscaler >= int(RhiUpscaler::NONE) && upscaler <= int(RhiUpscaler::FSR)) {
+			Rhi_Set_Upscaler(RhiUpscaler(upscaler));
+		} else if (upscaler == UPSCALER_OPTION_DLAA) {
+			Rhi_Set_Upscaler(RhiUpscaler::DLSS);
+			Rhi_Set_Dlaa(true);
+		}
+		Rhi_Set_Render_Scale(float(RenderScalePercent.Get()) / 100.0f);
+		Rhi_Set_Ray_Traced_Shadows(RayTracedShadows.Get() != 0);
+		Rhi_Set_Ray_Traced_AO(RayTracedAO.Get() != 0);
+		Rhi_Set_Ray_Traced_Reflections(RayTracedReflections.Get() != 0);
+		Rhi_Set_Ray_Traced_GI(RayTracedGI.Get() != 0);
+		Rhi_Set_Ray_Traced_Relight(RayTracedRelight.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::BUMP_MAPS, BumpMaps.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::SMOOTH_SILHOUETTES, SmoothSilhouettes.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::SOFT_PARTICLES, SoftParticles.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::VOLUMETRIC_FOG, VolumetricFog.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::VOLUMETRIC_SMOKE, VolumetricSmoke.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::DYNAMIC_LIGHTS, DynamicLights.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::HDR, Hdr.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::EMISSIVE_LIGHTS, EmissiveLights.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::WATER, Water.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::GRASS, Grass.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::MOTION_BLUR, MotionBlur.Get() != 0);
+		Rhi_Set_Enhancement(RhiEnhancement::DEPTH_OF_FIELD, DepthOfField.Get() != 0);
+		CCameraClass::Set_Field_Of_View(float(FieldOfView.Get()));
+		Render2DClass::Set_UI_Scale(float(HudScale.Get()) / 100.0f);
+		TimeManager::Set_Max_Fps(float(MaxFps.Get()));
+		Rhi_Set_Reflex_Mode(Reflex.Get());
+		// Only applied when set, so the audio and input defaults stay exactly as before.
+		if (RawMouse.Get() != 0) DirectInput::Set_Raw_Mouse(true);
+		if (LockMouse.Get() == 0) DirectInput::Set_Mouse_Lock(false);	// OpenW3D: lock mouse to window
+		if (HeadphoneAudio.Get() != 0) WWAudioClass::Set_Headphone_Mode(true);
+		if (Reverb.Get() != 0) WWAudioClass::Set_Reverb_Enabled(true);
+		DebrisManager::Set_Enabled(Debris.Get() != 0);
+		PhysicsSceneClass::Set_Draw_Distance_Scale(float(DrawDistance.Get()) / 100.0f);
+		PhysicsSceneClass::Set_Max_LOD_Detail(MaxLodDetail.Get() != 0);
+		DecalMeshClass::Set_Lit_Decals(LitDecals.Get() != 0);
+		HDTextures::Set_Default_Enabled(HDTexturesOption.Get() != 0);	// --hd-textures / OPENW3D_HD_TEXTURES win
+	}
+
 	//
 	// Loop through all the command line arguments.
 	//
 
 	for (int i=1 ; i<argc ; i++) {
 		const char *cmd = argv[i];
+
+		const int capture_args = RenderCaptureClass::Parse_Argument(argc, argv, i);
+		if (capture_args < 0) {
+			retcode = FAILURE;
+			break;
+		}
+		if (capture_args > 0) {
+			i += capture_args - 1;
+			continue;
+		}
+
+		if (strcmp(cmd, "--rhi") == 0) {
+			// Vulkan is the only renderer; "--rhi vulkan" in older shortcuts still works.
+			if (i + 1 >= argc || _stricmp(argv[i + 1], "vulkan") != 0) {
+				fprintf(stderr, "--rhi: Vulkan is the only renderer; Direct3D 9 was removed.\n");
+				retcode = FAILURE;
+				break;
+			}
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--render-scale") == 0) {
+			// World render resolution relative to the window (0.25..1), used by the upscalers.
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			Rhi_Set_Render_Scale(float(atof(argv[i + 1])));
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--rt-shadows") == 0 || strcmp(cmd, "--rt-ao") == 0 || strcmp(cmd, "--rt-reflections") == 0 ||
+			strcmp(cmd, "--rt-gi") == 0 || strcmp(cmd, "--rt-relight") == 0) {
+			// Ray traced sun shadows / ambient occlusion / reflections / indirect light (Vulkan): on or off.
+			if (i + 1 >= argc || (_stricmp(argv[i + 1], "on") != 0 && _stricmp(argv[i + 1], "off") != 0)) {
+				retcode = FAILURE;
+				break;
+			}
+			const bool on = _stricmp(argv[i + 1], "on") == 0;
+			if (strcmp(cmd, "--rt-shadows") == 0) {
+				Rhi_Set_Ray_Traced_Shadows(on);
+			} else if (strcmp(cmd, "--rt-ao") == 0) {
+				Rhi_Set_Ray_Traced_AO(on);
+			} else if (strcmp(cmd, "--rt-reflections") == 0) {
+				Rhi_Set_Ray_Traced_Reflections(on);
+			} else if (strcmp(cmd, "--rt-relight") == 0) {
+				Rhi_Set_Ray_Traced_Relight(on);
+			} else {
+				Rhi_Set_Ray_Traced_GI(on);
+			}
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--bump-maps") == 0 || strcmp(cmd, "--smooth-silhouettes") == 0 || strcmp(cmd, "--soft-particles") == 0 ||
+			strcmp(cmd, "--volumetric-fog") == 0 || strcmp(cmd, "--dynamic-lights") == 0 || strcmp(cmd, "--hdr") == 0 || strcmp(cmd, "--emissive-lights") == 0 || strcmp(cmd, "--water") == 0 ||
+			strcmp(cmd, "--motion-blur") == 0 || strcmp(cmd, "--depth-of-field") == 0 || strcmp(cmd, "--volumetric-smoke") == 0 || strcmp(cmd, "--grass") == 0) {
+			// Vulkan enhancements: generated normal maps, PN-triangle silhouettes, soft lit particles, volumetric fog.
+			if (i + 1 >= argc || (_stricmp(argv[i + 1], "on") != 0 && _stricmp(argv[i + 1], "off") != 0)) {
+				retcode = FAILURE;
+				break;
+			}
+			const bool on = _stricmp(argv[i + 1], "on") == 0;
+			const RhiEnhancement which = strcmp(cmd, "--bump-maps") == 0 ? RhiEnhancement::BUMP_MAPS :
+				strcmp(cmd, "--smooth-silhouettes") == 0 ? RhiEnhancement::SMOOTH_SILHOUETTES :
+				strcmp(cmd, "--soft-particles") == 0 ? RhiEnhancement::SOFT_PARTICLES :
+				strcmp(cmd, "--dynamic-lights") == 0 ? RhiEnhancement::DYNAMIC_LIGHTS :
+				strcmp(cmd, "--hdr") == 0 ? RhiEnhancement::HDR :
+				strcmp(cmd, "--emissive-lights") == 0 ? RhiEnhancement::EMISSIVE_LIGHTS :
+				strcmp(cmd, "--water") == 0 ? RhiEnhancement::WATER :
+				strcmp(cmd, "--motion-blur") == 0 ? RhiEnhancement::MOTION_BLUR :
+				strcmp(cmd, "--depth-of-field") == 0 ? RhiEnhancement::DEPTH_OF_FIELD :
+				strcmp(cmd, "--grass") == 0 ? RhiEnhancement::GRASS :
+				strcmp(cmd, "--volumetric-smoke") == 0 ? RhiEnhancement::VOLUMETRIC_SMOKE : RhiEnhancement::VOLUMETRIC_FOG;
+			Rhi_Set_Enhancement(which, on);
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--lit-decals") == 0) {
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			DecalMeshClass::Set_Lit_Decals(strcmp(argv[i + 1], "off") != 0 && strcmp(argv[i + 1], "0") != 0);
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--draw-distance") == 0) {
+			// Draw distance: --draw-distance <percent, 100 = original, up to 300>
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			PhysicsSceneClass::Set_Draw_Distance_Scale(float(atof(argv[i + 1])) / 100.0f);
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--raw-mouse") == 0 || strcmp(cmd, "--headphone-audio") == 0 || strcmp(cmd, "--reverb") == 0 ||
+			strcmp(cmd, "--debris") == 0 || strcmp(cmd, "--lock-mouse") == 0) {
+			// Raw mouse input, headphone 3D audio (OpenAL HRTF), room reverb, lock mouse to window in menus: on|off
+			if (i + 1 >= argc || (_stricmp(argv[i + 1], "on") != 0 && _stricmp(argv[i + 1], "off") != 0)) {
+				retcode = FAILURE;
+				break;
+			}
+			const bool on = _stricmp(argv[i + 1], "on") == 0;
+			if (strcmp(cmd, "--raw-mouse") == 0) {
+				DirectInput::Set_Raw_Mouse(on);
+			} else if (strcmp(cmd, "--lock-mouse") == 0) {
+				DirectInput::Set_Mouse_Lock(on);	// OpenW3D
+			} else if (strcmp(cmd, "--debris") == 0) {
+				DebrisManager::Set_Enabled(on);
+			} else if (strcmp(cmd, "--headphone-audio") == 0) {
+				WWAudioClass::Set_Headphone_Mode(on);
+			} else {
+				WWAudioClass::Set_Reverb_Enabled(on);
+			}
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--reflex") == 0) {
+			// NVIDIA Reflex low latency: --reflex off|on|boost
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			const char *mode = argv[i + 1];
+			if (_stricmp(mode, "off") != 0 && _stricmp(mode, "on") != 0 && _stricmp(mode, "boost") != 0) {
+				retcode = FAILURE;
+				break;
+			}
+			Rhi_Set_Reflex_Mode(_stricmp(mode, "boost") == 0 ? 2 : _stricmp(mode, "on") == 0 ? 1 : 0);
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--max-lod") == 0) {
+			// Every object draws its most detailed LOD: --max-lod on|off
+			if (i + 1 >= argc || (_stricmp(argv[i + 1], "on") != 0 && _stricmp(argv[i + 1], "off") != 0)) {
+				retcode = FAILURE;
+				break;
+			}
+			PhysicsSceneClass::Set_Max_LOD_Detail(_stricmp(argv[i + 1], "on") == 0);
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--max-fps") == 0) {
+			// Frame limiter: --max-fps <frames per second, 0 = off>
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			TimeManager::Set_Max_Fps(float(atof(argv[i + 1])));
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--fov") == 0 || strcmp(cmd, "--hud-scale") == 0) {
+			// --fov <degrees, 0 = original>; --hud-scale <percent, 100 = original> | auto
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			if (strcmp(cmd, "--fov") == 0) {
+				CCameraClass::Set_Field_Of_View(float(atof(argv[i + 1])));
+			} else {
+				Render2DClass::Set_UI_Scale(_stricmp(argv[i + 1], "auto") == 0 ? 0.0f : float(atof(argv[i + 1])) / 100.0f);
+			}
+			i++;
+			continue;
+		}
+
+		if (strcmp(cmd, "--upscaler") == 0) {
+			// World pass upscaler: none (bilinear), taau (built-in temporal), dlss, dlaa (DLSS at full
+			// resolution) or fsr.
+			RhiUpscaler upscaler;
+			if (i + 1 >= argc || !Rhi_Parse_Upscaler(argv[i + 1], upscaler)) {
+				retcode = FAILURE;
+				break;
+			}
+			Rhi_Set_Upscaler(upscaler);
+			Rhi_Set_Dlaa(Rhi_Is_Dlaa_Name(argv[i + 1]));
+			i++;
+			continue;
+		}
 
 		if (strcmp(cmd, "--gamedir") == 0) {
 			const char *argval = argv[i + 1];
@@ -302,6 +579,15 @@ void cUserOptions::Print_Command_Line_Help(bool error)
 	fprintf(file, "    [--gamespy-password PASSWORD]\n");
 #endif
 	fprintf(file, "    [--help]\n");
+	fprintf(file, "renderer (OpenW3D):\n");
+	fprintf(file, "    [--upscaler none|taau|dlss|fsr] [--render-scale 0.25..1]\n");
+	fprintf(file, "    [--rt-shadows|--rt-ao|--rt-reflections|--rt-gi|--rt-relight on|off]\n");
+	fprintf(file, "    [--bump-maps|--smooth-silhouettes|--soft-particles|--volumetric-fog on|off]\n");
+	fprintf(file, "    [--dynamic-lights|--emissive-lights|--water|--hdr|--lit-decals on|off]\n");
+	fprintf(file, "    [--motion-blur|--depth-of-field on|off]\n");
+	fprintf(file, "    [--draw-distance PERCENT (100..300)] [--max-lod on|off] [--reflex off|on|boost]\n");
+	fprintf(file, "    [--raw-mouse|--headphone-audio|--reverb|--debris|--lock-mouse on|off]\n");
+	fprintf(file, "    [--fov DEGREES (0 = original)] [--hud-scale PERCENT|auto] [--max-fps FPS (0 = off)]\n");
 }
 
 

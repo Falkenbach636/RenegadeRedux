@@ -138,7 +138,9 @@ void 	RadarManager::Init()
 
 	Renderer = new Render2DClass();
 	Renderer->Set_Texture( RADAR_TEXTURE );
+	Render2DClass::Begin_UI_Scale();	// laid out with the HUD (HUD scaling)
 	Renderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+	Render2DClass::End_UI_Scale();
 
 	// Init Colors
 	for ( i = 0; i < NUM_BLIP_COLOR_TYPES; i++ ) {
@@ -204,6 +206,25 @@ void 	RadarManager::Shutdown()
 	Markers.Delete_All();
 
 	IsHidden = false;		// Do this here rather than init, because init is called after load
+}
+
+/*
+** OpenW3D: after a live resolution change, refresh the renderer's screen mapping and drop the
+** cached compass letters (re-created on demand with the current font and position).
+** Blips and markers are kept.
+*/
+void	RadarManager::Update_Screen_Size( void )
+{
+	if ( Renderer ) {
+		Render2DClass::Begin_UI_Scale();	// laid out with the HUD (HUD scaling)
+		Renderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
+		Render2DClass::End_UI_Scale();
+	}
+
+	for (int i=0;i<8;++i) {
+		delete CompassRenderers[i];
+		CompassRenderers[i] = nullptr;
+	}
 }
 
 /*

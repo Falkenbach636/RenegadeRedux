@@ -1,0 +1,75 @@
+﻿#version 460
+
+// Applies the (denoised) light of rt_relight.comp to prelit pixels: colour x mix(1, ratio, strength), with
+// ratio = luminance(new x exposure) / luminance(baked), limited to 0..4 (a small floor under dark bakes).
+// Luminance only: the bake's colours are part of the art (tinted interiors), the new light decides how
+// bright. 'exposure' (params.w) is the screen's log-average baked / new light, measured from this pass's sums
+// (every 4th pixel each way, set 1 binding 4) and read back a few frames later, so the level keeps its
+// overall brightness and the new light redistributes it (shadows, light pools, bounce).
+// Debug view 1: the new light (half scale); 2: the ratio (grey = unchanged, 0.5 per unit); 3: the baked light;
+// 4: the surface detail factor (grey = 1).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D relit;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D baked_light;
+
+layout(set = 0, binding = 7) uniform sampler2D reactive;	// how much blended things cover each pixel; 1x1: unknown
+
+layout(set = 1, binding = 4, std430) buffer RtRelightStats { uint new_sum; uint baked_sum; uint samples; } stats;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;
+	vec4 eye;
+	vec4 render;		// width, height
+	vec4 sun;
+	vec4 params;		// x = strength, y = debug view, w = exposure
+} pc;
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	vec4 light = texelFetch(relit, p, 0);
+	bool found = light.a >= 0.0;
+	vec4 baked_detail = imageLoad(baked_light, p);
+	vec3 baked = baked_detail.rgb;
+	float detail = found ? baked_detail.a : 1.0;	// surface detail from the texture (rt_relight.comp)
+	const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+	const float floor_light = 0.04;
+	float new_luma = dot(max(light.rgb, vec3(0.0)), LUMA);
+	float baked_luma = dot(baked, LUMA);
+	if (found && pc.params.x > 0.0 && (p.x & 3) == 0 && (p.y & 3) == 0) {
+		// log2 average (geometric mean): bright spots do not dominate. Offset by 8, 1/256 steps.
+		atomicAdd(stats.new_sum, uint((log2(min(new_luma, 8.0) + floor_light) + 8.0) * 256.0));
+		atomicAdd(stats.baked_sum, uint((log2(min(baked_luma, 8.0) + floor_light) + 8.0) * 256.0));
+		atomicAdd(stats.samples, 1u);
+	}
+	vec3 ratio = vec3(found ? clamp((new_luma * pc.params.w + floor_light) / (baked_luma + floor_light), 0.0, 4.0) : 1.0);
+	int debug = int(pc.params.y + 0.5);
+	if (debug > 0) {
+		vec3 dim = color.rgb * 0.3;
+		vec3 shown = debug == 1 ? light.rgb * 0.5 : (debug == 2 ? ratio * 0.5 : (debug == 3 ? baked * 0.5 : vec3(detail * 0.5)));
+		imageStore(result, p, vec4(found ? clamp(shown, 0.0, 1.0) : dim, 1.0));
+		return;
+	}
+	vec3 lit = color.rgb * mix(vec3(1.0), ratio, pc.params.x) * detail;
+	// Glass, smoke and glows in front were not lit by the old bake: keep their share as it is.
+	ivec2 covered = textureSize(reactive, 0);
+	if (covered.x > 1 && all(lessThan(p, covered))) {
+		lit = mix(lit, color.rgb, clamp(texelFetch(reactive, p, 0).r * 1.1, 0.0, 1.0));
+	}
+	// Pale rock and concrete in the sun: roll the brightness the new light adds off below white.
+	float before = dot(color.rgb, LUMA), after = dot(lit, LUMA), knee = max(before, 0.5);
+	if (after > knee) {
+		lit *= (knee + 0.35 * (1.0 - exp(-(after - knee) / 0.35))) / after;
+	}
+	color.rgb = lit;
+	imageStore(result, p, color);
+}

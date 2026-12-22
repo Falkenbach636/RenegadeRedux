@@ -456,8 +456,8 @@ DX8Caps::DeviceTypeIntel DX8Caps::Get_Intel_Device(unsigned device_id)
 }
 
 DX8Caps::DX8Caps(
-	IDirect3D9* direct3d,
-	IDirect3DDevice9* D3DDevice,
+	RhiInterface* direct3d,
+	RhiDevice* D3DDevice,
 	WW3DFormat display_format,
 	const D3DADAPTER_IDENTIFIER9& adapter_id)
 	:
@@ -470,7 +470,7 @@ DX8Caps::DX8Caps(
 }
 
 DX8Caps::DX8Caps(
-	IDirect3D9* direct3d,
+	RhiInterface* direct3d,
 	const D3DCAPS9& caps,
 	WW3DFormat display_format,
 	const D3DADAPTER_IDENTIFIER9& adapter_id)
@@ -495,7 +495,7 @@ DX8Caps::DX8Caps(
 //
 // ----------------------------------------------------------------------------
 
-void DX8Caps::Init_Caps(IDirect3DDevice9* D3DDevice)
+void DX8Caps::Init_Caps(RhiDevice* D3DDevice)
 {
 	D3DDevice->SetSoftwareVertexProcessing(true);
 	DX8CALL(GetDeviceCaps(&Caps));

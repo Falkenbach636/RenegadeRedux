@@ -137,6 +137,9 @@ public:
 	void				On_Frame_Update (void);
 	void				Render (void);
 
+	// OpenW3D: drop the text renderers so the next update rebuilds them with the current fonts and screen size
+	void				Invalidate_View (void)					{ Free_Renderers (); IsViewDirty = true; }
+
 private:
 
 	////////////////////////////////////////////////////////////////

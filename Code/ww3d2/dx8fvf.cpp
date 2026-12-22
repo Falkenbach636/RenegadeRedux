@@ -18,11 +18,33 @@
 
 #include "dx8fvf.h"
 #include "wwstring.h"
-#include <d3dx9mesh.h>
 
+// Vertex size in bytes of a fixed-function vertex format (what D3DXGetFVFVertexSize returns).
 static unsigned Get_FVF_Vertex_Size(unsigned FVF)
 {
-	return D3DXGetFVFVertexSize(FVF);
+	unsigned size = 0;
+	switch (FVF & D3DFVF_POSITION_MASK) {
+		case D3DFVF_XYZ:	size = 12; break;
+		case D3DFVF_XYZRHW:	size = 16; break;
+		case D3DFVF_XYZW:	size = 16; break;
+		case D3DFVF_XYZB1:	size = 16; break;
+		case D3DFVF_XYZB2:	size = 20; break;
+		case D3DFVF_XYZB3:	size = 24; break;
+		case D3DFVF_XYZB4:	size = 28; break;
+		case D3DFVF_XYZB5:	size = 32; break;
+		default:			break;
+	}
+	if (FVF & D3DFVF_NORMAL) size += 12;
+	if (FVF & D3DFVF_PSIZE) size += 4;
+	if (FVF & D3DFVF_DIFFUSE) size += 4;
+	if (FVF & D3DFVF_SPECULAR) size += 4;
+	const unsigned sets = (FVF & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+	for (unsigned i = 0; i < sets && i < 8; ++i) {
+		// D3DFVF_TEXTUREFORMAT2 = 0, 3 = 1, 4 = 2, 1 = 3 (two bits per set from bit 16)
+		static const unsigned floats[4] = { 2, 3, 4, 1 };
+		size += 4 * floats[(FVF >> (16 + 2 * i)) & 3];
+	}
+	return size;
 }
 
 FVFInfoClass::FVFInfoClass(unsigned FVF_)

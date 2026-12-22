@@ -23,6 +23,7 @@
 #ifndef SORTING_RENDERER_H
 #define SORTING_RENDERER_H
 
+#include "rhi/rhi.h"
 #include "always.h"
 
 struct SortingNodeStruct;
@@ -38,17 +39,19 @@ class SortingRendererClass
 public:
 	static void Insert_Triangles(
 		const SphereClass& bounding_sphere,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 
 	static void Insert_Triangles(
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned int start_index,
+		unsigned int polygon_count,
+		unsigned int min_vertex_index,
+		unsigned int vertex_count);
 
+	// Lighting class (RhiDevice::SetDrawLighting) of the meshes inserted next; UNKNOWN for anything else.
+	static void Set_Insert_Lighting(RhiDrawLighting lighting);
 	static void Flush();
 	static void Deinit();
 

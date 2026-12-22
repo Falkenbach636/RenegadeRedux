@@ -43,7 +43,6 @@
 
 
 #include "menudialog.h"
-#include "cdverify.h"
 
 
 ////////////////////////////////////////////////////////////////
@@ -51,7 +50,7 @@
 //	MovieOptionsMenuClass
 //
 ////////////////////////////////////////////////////////////////
-class MovieOptionsMenuClass : public MenuDialogClass, public Observer<CDVerifyEvent>
+class MovieOptionsMenuClass : public MenuDialogClass
 {
 public:
 
@@ -75,10 +74,6 @@ public:
 	void		On_ListCtrl_DblClk (ListCtrlClass *list_ctrl, int ctrl_id, int item_index) override;
 	bool		On_Key_Down (uint32 key_id, uint32 key_data) override;
 
-	//
-	//	Notification
-	//
-	void		HandleNotification (CDVerifyEvent &event) override;
 
 private:
 
@@ -92,8 +87,6 @@ private:
 	//	Private member data
 	////////////////////////////////////////////////////////////////
 	bool				IsPlaying;
-	CDVerifyClass	CDVerifier;
-	StringClass		PendingMovieFilename;
 };
 
 

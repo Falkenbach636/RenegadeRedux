@@ -1,6 +1,6 @@
 name: openw3d
 
-on: [push, pull_request]
+on: workflow_dispatch  # by hand only: this fork is Vulkan only and tested as MSVC x64
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

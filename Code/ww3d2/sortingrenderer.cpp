@@ -23,29 +23,38 @@
 #include "vertmaterial.h"
 #include "texture.h"
 #include <d3d9.h>
-#include <d3dx9math.h>
 #include "statistics.h"
 #include <wwprofile.h>
+
+// r = a * b for D3D (row-vector) matrices; replaces D3DXMATRIX::operator*.
+static void Multiply_D3D_Matrix(const D3DMATRIX& a,const D3DMATRIX& b,D3DMATRIX& r)
+{
+	for (int i=0;i<4;++i) {
+		for (int j=0;j<4;++j) {
+			r.m[i][j]=a.m[i][0]*b.m[0][j]+a.m[i][1]*b.m[1][j]+a.m[i][2]*b.m[2][j]+a.m[i][3]*b.m[3][j];
+		}
+	}
+}
 
 bool SortingRendererClass::_EnableTriangleDraw=true;
 
 struct ShortVectorIStruct
 {
-	unsigned short i;
-	unsigned short j;
-	unsigned short k;
+	unsigned int i;
+	unsigned int j;
+	unsigned int k;
 
-	ShortVectorIStruct(unsigned short i_,unsigned short j_,unsigned short k_) : i(i_),j(j_),k(k_) {}
+	ShortVectorIStruct(unsigned int i_,unsigned int j_,unsigned int k_) : i(i_),j(j_),k(k_) {}
 	ShortVectorIStruct() {}
 };
 
 struct TempIndexStruct
 {
 	ShortVectorIStruct tri;
-	unsigned short idx;
+	unsigned int idx;
 
 	TempIndexStruct() {}
-	TempIndexStruct(const ShortVectorIStruct& tri_, unsigned short idx_)
+	TempIndexStruct(const ShortVectorIStruct& tri_, unsigned int idx_)
 		:
 		tri(tri_),
 		idx(idx_)
@@ -187,11 +196,19 @@ struct SortingNodeStruct : DLNodeClass<SortingNodeStruct>
 	SphereClass bounding_sphere;
 
 	Vector3 transformed_center;
-	unsigned short start_index;			// First index used in the ib
-	unsigned short polygon_count;			// Polygon count to process (3 indices = one polygon)
-	unsigned short min_vertex_index;		// First index used in the vb
-	unsigned short vertex_count;			// Number of vertices used in vb
+	unsigned int start_index;			// First index used in the ib
+	unsigned int polygon_count;			// Polygon count to process (3 indices = one polygon)
+	unsigned int min_vertex_index;		// First index used in the vb
+	unsigned int vertex_count;			// Number of vertices used in vb
+	RhiDrawLighting draw_lighting;		// what it is: a mesh (BAKED, DYNAMIC) or a particle (UNKNOWN)
 };
+
+static RhiDrawLighting insert_lighting = RhiDrawLighting::UNKNOWN;
+
+void SortingRendererClass::Set_Insert_Lighting(RhiDrawLighting lighting)
+{
+	insert_lighting = lighting;
+}
 
 static DLListClass<SortingNodeStruct> sorted_list;
 static DLListClass<SortingNodeStruct> clean_list;
@@ -287,10 +304,10 @@ static ShortVectorIStruct* Get_Polygon_Index_Array(unsigned count)
 
 void SortingRendererClass::Insert_Triangles(
 	const SphereClass& bounding_sphere,
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	if (!WW3D::Is_Sorting_Enabled()) {
 		DX8Wrapper::Draw_Triangles(start_index,polygon_count,min_vertex_index,vertex_count);
@@ -312,6 +329,7 @@ void SortingRendererClass::Insert_Triangles(
 	state->polygon_count=polygon_count;
 	state->min_vertex_index=min_vertex_index;
 	state->vertex_count=vertex_count;
+	state->draw_lighting=insert_lighting;
 
 	[[maybe_unused]] SortingVertexBufferClass* vertex_buffer=static_cast<SortingVertexBufferClass*>(state->sorting_state.vertex_buffer);
 	WWASSERT(vertex_buffer);
@@ -319,14 +337,13 @@ void SortingRendererClass::Insert_Triangles(
 
 	// Transform the center point to view space for sorting
 
-	D3DXMATRIX mtx=(D3DXMATRIX&)state->sorting_state.world*(D3DXMATRIX&)state->sorting_state.view;
-	D3DXVECTOR3 vec=(D3DXVECTOR3&)state->bounding_sphere.Center;
-	D3DXVECTOR4 transformed_vec;
-	D3DXVec3Transform(
-		&transformed_vec,
-		&vec,
-		&mtx);
-	state->transformed_center=Vector3(transformed_vec[0],transformed_vec[1],transformed_vec[2]);
+	D3DMATRIX mtx;
+	Multiply_D3D_Matrix((const D3DMATRIX&)state->sorting_state.world,(const D3DMATRIX&)state->sorting_state.view,mtx);
+	const Vector3& c=state->bounding_sphere.Center;
+	state->transformed_center=Vector3(
+		c.X*mtx._11+c.Y*mtx._21+c.Z*mtx._31+mtx._41,
+		c.X*mtx._12+c.Y*mtx._22+c.Z*mtx._32+mtx._42,
+		c.X*mtx._13+c.Y*mtx._23+c.Z*mtx._33+mtx._43);
 
 	SortingNodeStruct* node=sorted_list.Head();
 	while (node) {
@@ -342,7 +359,7 @@ void SortingRendererClass::Insert_Triangles(
 	if (!node) sorted_list.Add_Tail(state);
 
 #ifdef WWDEBUG
-	unsigned short* indices=nullptr;
+	unsigned int* indices=nullptr;
 	SortingIndexBufferClass* index_buffer=static_cast<SortingIndexBufferClass*>(state->sorting_state.index_buffer);
 	WWASSERT(index_buffer);
 	indices=index_buffer->index_buffer;
@@ -351,9 +368,9 @@ void SortingRendererClass::Insert_Triangles(
 	indices+=state->sorting_state.iba_offset;
 
 	for (int i=0;i<state->polygon_count;++i) {
-		unsigned short idx1=indices[i*3]-state->min_vertex_index;
-		unsigned short idx2=indices[i*3+1]-state->min_vertex_index;
-		unsigned short idx3=indices[i*3+2]-state->min_vertex_index;
+		unsigned int idx1=indices[i*3]-state->min_vertex_index;
+		unsigned int idx2=indices[i*3+1]-state->min_vertex_index;
+		unsigned int idx3=indices[i*3+2]-state->min_vertex_index;
 		WWASSERT(idx1<state->vertex_count);
 		WWASSERT(idx2<state->vertex_count);
 		WWASSERT(idx3<state->vertex_count);
@@ -368,10 +385,10 @@ void SortingRendererClass::Insert_Triangles(
 // ----------------------------------------------------------------------------
 
 void SortingRendererClass::Insert_Triangles(
-	unsigned short start_index,
-	unsigned short polygon_count,
-	unsigned short min_vertex_index,
-	unsigned short vertex_count)
+	unsigned int start_index,
+	unsigned int polygon_count,
+	unsigned int min_vertex_index,
+	unsigned int vertex_count)
 {
 	SphereClass sphere(Vector3(0.0f,0.0f,0.0f),0.0f);
 	Insert_Triangles(sphere,start_index,polygon_count,min_vertex_index,vertex_count);
@@ -487,7 +504,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	float* polygon_z_array_ptr=Get_Polygon_Z_Array(overlapping_polygon_count);
 	ShortVectorIStruct* polygon_idx_array=(ShortVectorIStruct*)Get_Polygon_Index_Array(overlapping_polygon_count);
 
-	DynamicVBAccessClass dyn_vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned short>(overlapping_vertex_count));
+	DynamicVBAccessClass dyn_vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned int>(overlapping_vertex_count));
 	{
 		DynamicVBAccessClass::WriteLockClass lock(&dyn_vb_access);
 		VertexFormatXYZNDUV2* dest_verts=lock.Get_Formatted_Vertex_Array();
@@ -507,8 +524,9 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			src_verts+=state->sorting_state.index_base_offset;
 			src_verts+=state->min_vertex_index;
 
-			D3DXMATRIX d3d_mtx=(D3DXMATRIX&)state->sorting_state.world*(D3DXMATRIX&)state->sorting_state.view;
-			D3DXMatrixTranspose(&d3d_mtx,&d3d_mtx);
+			D3DMATRIX world_view,d3d_mtx;
+			Multiply_D3D_Matrix((const D3DMATRIX&)state->sorting_state.world,(const D3DMATRIX&)state->sorting_state.view,world_view);
+			for (int r=0;r<4;++r) for (int c=0;c<4;++c) d3d_mtx.m[r][c]=world_view.m[c][r];	// transpose
 			const Matrix4& mtx=(const Matrix4&)d3d_mtx;
 			unsigned i;
 			for (i=0;i<state->vertex_count;++i,++src_verts) {
@@ -522,7 +540,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 				*dest_verts++=*src_verts;
 			}
 
-			unsigned short* indices=nullptr;
+			unsigned int* indices=nullptr;
 			SortingIndexBufferClass* index_buffer=static_cast<SortingIndexBufferClass*>(state->sorting_state.index_buffer);
 			WWASSERT(index_buffer);
 			indices=index_buffer->index_buffer;
@@ -531,9 +549,9 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			indices+=state->sorting_state.iba_offset;
 
 			for (i=0;i<state->polygon_count;++i) {
-				unsigned short idx1=indices[i*3]-state->min_vertex_index;
-				unsigned short idx2=indices[i*3+1]-state->min_vertex_index;
-				unsigned short idx3=indices[i*3+2]-state->min_vertex_index;
+				unsigned int idx1=indices[i*3]-state->min_vertex_index;
+				unsigned int idx2=indices[i*3+1]-state->min_vertex_index;
+				unsigned int idx3=indices[i*3+2]-state->min_vertex_index;
 				WWASSERT(idx1<state->vertex_count);
 				WWASSERT(idx2<state->vertex_count);
 				WWASSERT(idx3<state->vertex_count);
@@ -546,12 +564,12 @@ void SortingRendererClass::Flush_Sorting_Pool()
 				polygon_z_array_ptr[array_index]=z;
 				node_id_array_ptr[array_index]=node_id;
 				polygon_idx_array[array_index]=ShortVectorIStruct(
-					static_cast<unsigned short>(idx1+vertex_array_offset),
-					static_cast<unsigned short>(idx2+vertex_array_offset),
-					static_cast<unsigned short>(idx3+vertex_array_offset));
+					static_cast<unsigned int>(idx1+vertex_array_offset),
+					static_cast<unsigned int>(idx2+vertex_array_offset),
+					static_cast<unsigned int>(idx3+vertex_array_offset));
 			}
 
-			state->min_vertex_index=static_cast<unsigned short>(vertex_array_offset);
+			state->min_vertex_index=static_cast<unsigned int>(vertex_array_offset);
 
 			polygon_array_offset+=state->polygon_count;
 			vertex_array_offset+=state->vertex_count;
@@ -562,11 +580,11 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	TempIndexStruct* tis=Get_Temp_Index_Array(overlapping_polygon_count);
 	unsigned a;
 	for (a=0;a<overlapping_polygon_count;++a) {
-		tis[a]=TempIndexStruct(polygon_idx_array[a],static_cast<unsigned short>(node_id_array_ptr[a]));
+		tis[a]=TempIndexStruct(polygon_idx_array[a],static_cast<unsigned int>(node_id_array_ptr[a]));
 	}
 	Sort<TempIndexStruct,float>(tis,polygon_z_array_ptr,overlapping_polygon_count);
 
-	DynamicIBAccessClass dyn_ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(overlapping_polygon_count*3));
+	DynamicIBAccessClass dyn_ib_access(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(overlapping_polygon_count*3));
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&dyn_ib_access);
 		ShortVectorIStruct* sorted_polygon_index_array=(ShortVectorIStruct*)lock.Get_Index_Array();
@@ -593,10 +611,11 @@ void SortingRendererClass::Flush_Sorting_Pool()
 		if (node_id!=tis[i].idx) {
 			SortingNodeStruct* state=overlapping_nodes[node_id];
 			Apply_Render_State(state->sorting_state);
+			DX8Wrapper::Set_Draw_Lighting(state->draw_lighting);
 
 			DX8Wrapper::Draw_Triangles(
-				static_cast<unsigned short>(start_index*3),
-				static_cast<unsigned short>(count_to_render),
+				static_cast<unsigned int>(start_index*3),
+				static_cast<unsigned int>(count_to_render),
 				state->min_vertex_index,
 				state->vertex_count);
 
@@ -611,13 +630,15 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	if (count_to_render) {
 		SortingNodeStruct* state=overlapping_nodes[node_id];
 		Apply_Render_State(state->sorting_state);
+		DX8Wrapper::Set_Draw_Lighting(state->draw_lighting);
 
 		DX8Wrapper::Draw_Triangles(
-			static_cast<unsigned short>(start_index*3),
-			static_cast<unsigned short>(count_to_render),
+			static_cast<unsigned int>(start_index*3),
+			static_cast<unsigned int>(count_to_render),
 			state->min_vertex_index,
 			state->vertex_count);
 	}
+	DX8Wrapper::Set_Draw_Lighting(RhiDrawLighting::UNKNOWN);
 
 	// Release all references and return nodes back to the clean list for the frame...
 	for (node_id=0;node_id<overlapping_node_count;++node_id) {

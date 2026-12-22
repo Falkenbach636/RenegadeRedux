@@ -22,11 +22,16 @@
 #include "formconv.h"
 #include "dx8wrapper.h"
 #include "bitmaphandler.h"
+#include "hdtexture.h"
 #include <string.h>
+#include <string>
+
+// HD replacements (see hdtexture.h) are plain files on disk, not in the mix archives.
+static RawFileFactoryClass _HDRawFileFactory;
 
 // ----------------------------------------------------------------------------
 
-DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
+DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor,bool allow_hd)
 	:
 	DDSMemory(nullptr),
 	Width(0),
@@ -38,7 +43,8 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 	MipLevels(0),
 	ReductionFactor(reduction_factor),
 	Format(WW3D_FORMAT_UNKNOWN),
-	DateTime(0)
+	DateTime(0),
+	IsHD(false)
 {
 	strncpy(Name,name,sizeof(Name));
 	// The name could be given in .tga or .dds format, so ensure we're opening .dds...
@@ -48,7 +54,17 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 	Name[len-2]='d';
 	Name[len-1]='s';
 
-	file_auto_ptr file(_TheFileFactory,Name);
+	// Prefer a high resolution replacement from the HD override folder when there is one.
+	std::string hd_path;
+	if (allow_hd && HDTextures::Find(Name, &hd_path) && hd_path.size() < sizeof(Name)) {
+		file_auto_ptr hd_file(&_HDRawFileFactory, hd_path.c_str());
+		if (hd_file->Is_Available()) {
+			strncpy(Name, hd_path.c_str(), sizeof(Name));
+			IsHD = true;
+		}
+	}
+
+	file_auto_ptr file(Get_File_Factory(), Name);
 	if (!file->Is_Available()) {
 		return;
 	}
@@ -116,6 +132,13 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 
 // ----------------------------------------------------------------------------
 
+FileFactoryClass* DDSFileClass::Get_File_Factory() const
+{
+	return IsHD ? static_cast<FileFactoryClass*>(&_HDRawFileFactory) : _TheFileFactory;
+}
+
+// ----------------------------------------------------------------------------
+
 DDSFileClass::~DDSFileClass()
 {
 	delete[] DDSMemory;
@@ -179,7 +202,7 @@ bool DDSFileClass::Load()
 	if (DDSMemory) return false;
 	if (!LevelSizes || !LevelOffsets) return false;
 
-	file_auto_ptr file(_TheFileFactory,Name);
+	file_auto_ptr file(Get_File_Factory(), Name);
 	if (!file->Is_Available()) {
 		return false;
 	}
@@ -221,7 +244,7 @@ bool DDSFileClass::Load()
 //
 // ----------------------------------------------------------------------------
 
-void DDSFileClass::Copy_Level_To_Surface(unsigned level,IDirect3DSurface9* d3d_surface)
+void DDSFileClass::Copy_Level_To_Surface(unsigned level,RhiSurface* d3d_surface)
 {
 	WWASSERT(d3d_surface);
 	// Verify that the destination surface size matches the source surface size

@@ -417,6 +417,10 @@ class ParticleBufferClass : public RenderObjClass
 		// prevent behavior which is dependent on the relative time order of
 		// the emitter and buffer in the rendering list.
 		ParticleEmitterClass *			Emitter;
+		// OpenW3D: volumetric smoke: -1 not decided yet, 0 no, 1 smoke / dust (see Render_Particles)
+		int									VolumeSmoke = -1;
+		int									VolumeFire = -1;		// (PointGroupClass::Fire_Emitter_Kind)
+		static bool							Is_Smoke_Emitter_Name(const char *name);
 
 		// These are used for decimating particles for LOD purposes. The
 		// threshold is compared vs. an array filled with a random permutation

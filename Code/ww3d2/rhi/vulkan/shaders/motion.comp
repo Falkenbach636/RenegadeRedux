@@ -1,0 +1,49 @@
+#version 450
+
+// Camera motion vectors from depth: for every render pixel, where was this surface in the previous
+// frame? Output in render pixels, pointing from the current to the previous position (the DLSS/FSR
+// convention), with the current jitter removed.
+//
+// Pixel conventions: geometry is rendered with D3D9 pixel centres (shifted half a pixel) plus the
+// jitter, so render pixel (x, y) shows the unjittered screen point (x - jx, y - jy) in D3D9 screen
+// coordinates, where ndc = (2 * sx / w - 1, 1 - 2 * sy / h).
+//
+// Moving objects: the world draws also write each pixel's world-space object motion (previous -
+// current position, 0 for static geometry) into object_motion. Camera motion uses the combined
+// reprojection (best precision with 24-bit depth); the object term is added in the same homogeneous
+// scale: (world, 1) * s = clip * inverse(VP) with s = 1 / w, so prev = reproject * clip + s * VP_prev * (delta, 0).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D object_motion;	// rgb: world delta, a: written
+layout(set = 0, binding = 1) uniform sampler2D scene_depth;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D motion;
+
+layout(push_constant) uniform Constants
+{
+	mat4 reproject;		// current clip -> previous clip (inverse(VP) * VP_prev, D3D layout)
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 misc;			// output width, output height, blend, reset
+	mat4 previous_vp;	// previous view-projection (D3D layout)
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+} pc;
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	float depth = texelFetch(scene_depth, p, 0).r;
+	vec2 screen = vec2(p) - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 previous = pc.reproject * clip;
+	vec4 object = texelFetch(object_motion, p, 0);
+	if (object.a > 0.5 && object.a < 1.5 && any(notEqual(object.rgb, vec3(0.0)))) {
+		float s = (pc.inverse_vp * clip).w;
+		previous += s * (pc.previous_vp * vec4(object.rgb, 0.0));
+	}
+	vec2 previous_ndc = previous.xy / previous.w;
+	vec2 previous_screen = vec2((previous_ndc.x + 1.0) * 0.5 * pc.render.x, (1.0 - previous_ndc.y) * 0.5 * pc.render.y);
+	imageStore(motion, p, vec4(previous_screen - screen, 0.0, 0.0));
+}

@@ -1,0 +1,69 @@
+#version 460
+
+// One a-trous pass over the RT lighting mask (rt_lighting.comp): a 5x5 B3-spline kernel with holes
+// ('step' pixels apart; passes use 1, 2, 4, ...), weighted so that only samples on the same surface mix:
+// both found by the primary ray, and at a similar view distance (relative to the distance, growing
+// with the step).
+// MODE 0 (lighting mask): r (shadow) and g (AO) are filtered; b (distance) and a (found) pass through.
+// MODE 1 (indirect light, rt_gi.comp): rgb are filtered; a is the distance, negative where nothing was found.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int MODE = 0;
+
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D mask;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;
+	vec4 eye;			// w = step (pixels)
+	vec4 render;		// width, height
+	vec4 sun;
+	vec4 params;
+} pc;
+
+const float KERNEL[3] = float[3](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = ivec2(pc.render.xy);
+	if (p.x >= size.x || p.y >= size.y) {
+		return;
+	}
+	vec4 centre = texelFetch(mask, p, 0);
+	bool gi = MODE == 1;
+	if (any(isnan(centre)) || any(isinf(centre))) {
+		centre = gi ? vec4(0.0, 0.0, 0.0, -1.0) : vec4(0.0, 1.0, 0.0, 0.0);		// no result here
+	}
+	float centre_distance = gi ? centre.a : centre.b;
+	if (gi ? centre.a < 0.0 : centre.a < 0.5) {
+		imageStore(result, p, centre);
+		return;
+	}
+	int step = int(pc.eye.w);
+	float tolerance = centre_distance * 0.01 * float(step) + 0.05;
+	vec3 sum = vec3(0.0);
+	float weight_sum = 0.0;
+	for (int y = -2; y <= 2; ++y) {
+		for (int x = -2; x <= 2; ++x) {
+			ivec2 q = p + ivec2(x, y) * step;
+			if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
+				continue;
+			}
+			vec4 sample_value = texelFetch(mask, q, 0);
+			if (any(isnan(sample_value)) || any(isinf(sample_value))) {
+				continue;
+			}
+			if (gi ? sample_value.a < 0.0 : sample_value.a < 0.5) {
+				continue;
+			}
+			float d = gi ? sample_value.a : sample_value.b;
+			float w = KERNEL[abs(x)] * KERNEL[abs(y)] * exp(-abs(d - centre_distance) / tolerance);
+			sum += (gi ? sample_value.rgb : vec3(sample_value.rg, 0.0)) * w;
+			weight_sum += w;
+		}
+	}
+	vec3 filtered = weight_sum > 0.0 ? sum / weight_sum : (gi ? centre.rgb : vec3(centre.rg, 0.0));
+	imageStore(result, p, gi ? vec4(filtered, centre.a) : vec4(filtered.rg, centre.b, centre.a));
+}

@@ -346,6 +346,10 @@ public:
 	void						Init();
 	void						Shutdown();
 
+	// The model held in first person (weapon, hands), nullptr: none. It casts no ray traced shadow.
+	static void				Set_View_Model(const RenderObjClass *model) { ViewModel = model; }
+	static const RenderObjClass *	ViewModel;
+
 	void						Flush();
 	void						Clear_Pending_Delete_Lists();
 

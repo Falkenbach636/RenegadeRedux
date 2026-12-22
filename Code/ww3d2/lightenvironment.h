@@ -46,6 +46,8 @@
 #include "always.h"
 #include "vector3.h"
 
+struct RhiLightSource;
+
 
 class Matrix3D;
 class LightClass;
@@ -98,6 +100,10 @@ public:
 	int					Get_Light_Count(void) const					{ return LightCount; }
 	const Vector3 &	Get_Light_Direction(int i)	const				{ return InputLights[i].Direction; }
 	const Vector3 &	Get_Light_Diffuse(int i) const				{ return InputLights[i].Diffuse; }
+	// The point or spot light light i stands in for (type NONE for directional lights).
+	void					Get_Light_Source(int i, RhiLightSource &source) const;
+	// The same description for any light; false for directional lights and lights without a range.
+	static bool			Describe_Light(const LightClass & light, RhiLightSource &source);
 
 	/*
 	** Lighting LOD.  This is a static setting that is used to convert weak diffuse lights
@@ -121,6 +127,13 @@ protected:
 		Vector3			Ambient;
 		Vector3			Diffuse;
 		bool				DiffuseRejected;
+
+		int				SourceType;						// RhiLightSource::Type
+		Vector3			SourcePosition;
+		Vector3			SourceDiffuse;					// unattenuated
+		float				SourceAttenStart, SourceAttenEnd;
+		Vector3			SourceSpotDirection;			// world
+		float				SourceSpotCos;
 	};
 
 	struct OutputLightStruct

@@ -283,6 +283,8 @@ public:
 	static	int	Console_Get_Key();
 	static	void	Console_Add_Key( int key );
 	static	bool	Is_Console_Enabled( void )	{ return ConsoleMode; }
+	// Render captures: ignore the user's keyboard/mouse so a stray mouse move or wheel can't change the scene.
+	static	void	Set_Ignore_User_Input( bool ignore )	{ IgnoreUserInput = ignore; }
 	static	void	Flush_Queue()		{ QueueHead = QueueTail = QueueSize = 0; }
 
 	// Get States
@@ -354,6 +356,7 @@ private:
 	static	float	Sliders[ NUM_SLIDERS ];
 
 	static	bool	ConsoleMode;
+	static	bool	IgnoreUserInput;
 	static	bool	MenuMode;
 	static	int	Queue[ QUEUE_MAX ];
 	static	int	QueueHead;

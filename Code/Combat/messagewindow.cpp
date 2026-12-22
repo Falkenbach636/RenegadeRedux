@@ -524,3 +524,36 @@ MessageWindowClass::Reset_Current_Rect (void)
 	CurrentRect.Bottom	= CurrentRect.Top + 1;
 	return ;
 }
+
+
+////////////////////////////////////////////////////////////////
+//
+//	Update_Screen_Size (OpenW3D)
+//
+//	After a live resolution change, rebuild the backdrop and text
+// for the new screen size. The messages are kept.
+//
+////////////////////////////////////////////////////////////////
+void
+MessageWindowClass::Update_Screen_Size (void)
+{
+	if (TextWindow == nullptr || EvaSettingsDefClass::Get_Instance () == nullptr) {
+		return ;
+	}
+
+	//
+	//	Set_Backdrop hides the text window, so remember whether it was shown
+	//
+	bool was_displayed = TextWindow->Is_Displayed ();
+
+	TextWindow->Invalidate_View ();
+	Reset_Current_Rect ();
+	IsRectangleDirty = true;
+	Update_Window_Rectangle ();
+
+	if (was_displayed) {
+		TextWindow->Display (true);
+	}
+
+	return ;
+}

@@ -25,8 +25,8 @@
 
 #include "always.h"
 
-struct IDirect3DTexture9;
-struct IDirect3DSurface9;
+class RhiTexture;
+class RhiSurface;
 
 class MissingTexture
 {
@@ -34,8 +34,10 @@ public:
 	static void _Init();
 	static void _Deinit();
 
-	static IDirect3DTexture9* _Get_Missing_Texture();		// Return a reference to missing texture
-	static IDirect3DSurface9* _Create_Missing_Surface();	// Create new surface which contain missing texture image
+	static RhiTexture* _Get_Missing_Texture();		// Return a reference to missing texture
+	static RhiTexture* _Get_Loading_Texture();		// Reference to a plain grey texture, for textures still being loaded
+	static bool _Is_Shared_Texture(const RhiTexture *texture);	// one of these two
+	static RhiSurface* _Create_Missing_Surface();	// Create new surface which contain missing texture image
 };
 
 

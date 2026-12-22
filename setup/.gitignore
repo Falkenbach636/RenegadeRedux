@@ -1,0 +1,5 @@
+installer/stage/
+out/
+hd/realesrgan/
+hd/texconv/
+__pycache__/

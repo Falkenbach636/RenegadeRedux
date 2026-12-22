@@ -392,9 +392,9 @@ bool SaveRenderSettings(const RenderSettings &settings)
     return SaveRenderSettingsToRegistry(settings);
 }
 
-static void InitializeAdapterSelection(IDirect3D9 **outD3D, D3DCAPS9 *outCaps, D3DADAPTER_IDENTIFIER9 *outAdapterId, D3DFORMAT &displayFormat)
+static void InitializeAdapterSelection(RhiInterface **outD3D, D3DCAPS9 *outCaps, D3DADAPTER_IDENTIFIER9 *outAdapterId, D3DFORMAT &displayFormat)
 {
-    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    RhiInterface *d3d = Rhi_Create_Interface();
     if (!d3d) {
         *outD3D = nullptr;
         return;
@@ -454,7 +454,7 @@ void AutoConfigRenderSettings()
         return;
     }
 
-    IDirect3D9 *d3d = nullptr;
+    RhiInterface *d3d = nullptr;
     D3DCAPS9 tmpCaps = {};
     const D3DCAPS9 *d3dCaps = nullptr;
     D3DADAPTER_IDENTIFIER9 adapterId = {};
@@ -601,7 +601,7 @@ bool EnumerateVideoAdapters(std::vector<VideoAdapterInfo> &adapters)
 {
     adapters.clear();
 
-    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    RhiInterface *d3d = Rhi_Create_Interface();
     if (!d3d) {
         return false;
     }

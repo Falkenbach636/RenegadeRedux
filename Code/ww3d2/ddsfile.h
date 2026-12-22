@@ -27,7 +27,8 @@
 #include "ww3dformat.h"
 #include "wwstring.h"
 
-struct IDirect3DSurface9;
+class RhiSurface;
+class FileFactoryClass;
 
 // ----------------------------------------------------------------------------
 //
@@ -175,13 +176,16 @@ class DDSFileClass
 	unsigned* LevelOffsets;
 	LegacyDDSURFACEDESC2 SurfaceDesc;
 	char Name[256];
+	bool IsHD;		// loaded from the HD texture override folder (Name is then a disk path)
 
+	FileFactoryClass* Get_File_Factory() const;
 	static unsigned Calculate_DXTC_Surface_Size(unsigned width, unsigned height, WW3DFormat format);
 
 public:
 	// You can pass the name in .tga or .dds format, the class will automatically try and load .dds file.
 	// Note that creating the object will only give you image info - call Load() to load the surfaces.
-	DDSFileClass(const char* name,unsigned reduction_factor);
+	// allow_hd: use the HD override folder's replacement if there is one (see hdtexture.h).
+	DDSFileClass(const char* name,unsigned reduction_factor,bool allow_hd=true);
 	~DDSFileClass();
 
 	unsigned Get_Width(unsigned level) const;
@@ -189,6 +193,7 @@ public:
 	unsigned Get_Full_Width() const { return FullWidth; }		// Get the width of level 0 of non-reduced texture
 	unsigned Get_Full_Height() const { return FullHeight; }		// Get the height of level 0 of non-reduced texture
 	unsigned int Get_Date_Time() const { return DateTime; }
+	bool Is_HD() const { return IsHD; }
 
 	unsigned Get_Mip_Level_Count() const { return MipLevels; }
 	const unsigned char* Get_Memory_Pointer(unsigned level) const;
@@ -196,7 +201,7 @@ public:
 	WW3DFormat Get_Format() const { return Format; }
 
 	// Copy pixels to the destination surface.
-	void Copy_Level_To_Surface(unsigned level,IDirect3DSurface9* d3d_surface);
+	void Copy_Level_To_Surface(unsigned level,RhiSurface* d3d_surface);
 	void Copy_Level_To_Surface(
 		unsigned level,
 		WW3DFormat dest_format,

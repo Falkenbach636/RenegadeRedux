@@ -58,6 +58,7 @@ public:
 	static	void 	Think();
 	static	void 	Render();
 	static	void 	Reset();
+	static	void	Update_Screen_Size( void );	// OpenW3D: re-layout after a live resolution change
 
 	static	bool	Save( ChunkSaveClass &csave );
 	static	bool	Load( ChunkLoadClass &cload );

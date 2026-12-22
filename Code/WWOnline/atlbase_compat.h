@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_MSC_VER) && !defined(__clang__) && __has_include(<atlbase.h>)
 
 #include <atlbase.h>
 

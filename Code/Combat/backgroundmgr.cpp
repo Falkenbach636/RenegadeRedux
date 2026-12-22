@@ -57,6 +57,9 @@
 #include "seglinerenderer.h"
 #include "textureloader.h"
 #include <algorithm>
+#include <stdlib.h>
+#include "transientlights.h"
+#include <vector>
 
 
 // Singletons.
@@ -106,7 +109,7 @@ HazeClass::HazeClass (float radius)
 	unsigned			v;
 	float				latitude;
 	float				x, y, z;
-	unsigned short i;
+	unsigned int i;
 
 	VertexCount	  = (RowCount + 1) * segmentcount;
 	TriangleCount = segmentcount * (RowCount * 2);
@@ -127,10 +130,10 @@ HazeClass::HazeClass (float radius)
 	}
 
 	// Define triangles.
-	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned short>(TriangleCount * VERTICES_PER_TRIANGLE)));
+	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned int>(TriangleCount * VERTICES_PER_TRIANGLE)));
 	{
 		DX8IndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
 		i = 0;
 		for (row = 0; row < RowCount; row++) {
@@ -139,19 +142,19 @@ HazeClass::HazeClass (float radius)
 
 				// Is this not the last segment?
 				if (segment < segmentcount - 1) {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(v + RowCount + 1);
-					indices [i + 2] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 3] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(v + RowCount + 1);
+					indices [i + 2] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 3] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				} else {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(row);
-					indices [i + 2] = static_cast<unsigned short>(row + 1);
-					indices [i + 3] = static_cast<unsigned short>(row + 1);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(row);
+					indices [i + 2] = static_cast<unsigned int>(row + 1);
+					indices [i + 3] = static_cast<unsigned int>(row + 1);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				}
 				v += RowCount + 1;
 				i += 6;
@@ -329,7 +332,7 @@ void HazeClass::Render()
 
 		// Copy the vertices into a dynamic vertex buffer.
 		// NOTE: Vertex normals and UV's are uninitialized.
-		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(VertexCount));
+		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(VertexCount));
 		{
 			DynamicVBAccessClass::WriteLockClass lock (&dynamicvb);
 			VertexFormatXYZNDUV2 *vertex = lock.Get_Formatted_Vertex_Array();
@@ -347,7 +350,7 @@ void HazeClass::Render()
 		DX8Wrapper::Set_Shader (Shader);
 		DX8Wrapper::Set_Index_Buffer (IndexBuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
-		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(TriangleCount), 0, static_cast<unsigned short>(VertexCount));
+		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(TriangleCount), 0, static_cast<unsigned int>(VertexCount));
 	}
 }
 
@@ -375,12 +378,12 @@ StarfieldClass::StarfieldClass (float /* extent */, unsigned starcount)
 	WWASSERT (VertexArray != nullptr);
 
 	// Define triangles.
-	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned short>(VertexCount)));
+	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned int>(VertexCount)));
 	{
 		DX8IndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
-		for (unsigned short i = 0; i < VertexCount; i++) {
+		for (unsigned int i = 0; i < VertexCount; i++) {
 			indices [i] = i;
 		}
 	}
@@ -629,7 +632,7 @@ void StarfieldClass::Render()
 
 		// Copy the vertices into a dynamic vertex buffer.
 		// NOTE: Vertex normals and stage 1 UV's are uninitialized.
-		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(ActiveVertexCount));
+		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(ActiveVertexCount));
 		{
 			const float	texcoordarray [VERTICES_PER_TRIANGLE][2] = {{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 0.0f}};
 
@@ -657,7 +660,7 @@ void StarfieldClass::Render()
 		DX8Wrapper::Set_Shader (Shader);
 		DX8Wrapper::Set_Index_Buffer (IndexBuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
-		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(ActiveTriangleCount), 0, static_cast<unsigned short>(ActiveVertexCount));
+		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(ActiveTriangleCount), 0, static_cast<unsigned int>(ActiveVertexCount));
 
 		// Restore alphas for those stars that were modified prior to rendering.
 		for (i = 0; i < activeflickercount; i++) {
@@ -693,14 +696,14 @@ SkyObjectClass::SkyObjectClass (ShaderClass shader)
 
 	// Define triangles.
 	// NOTE: For simplicity, assume that there are exactly 8 vertices and 6 triangles.
-	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned short>(TriangleCount * VERTICES_PER_TRIANGLE)));
+	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned int>(TriangleCount * VERTICES_PER_TRIANGLE)));
 	{
-		static const unsigned short _indices [] = {0, 4, 5, 5, 1, 0, 1, 5, 6, 6, 2, 1, 2, 6, 7, 7, 3, 2};
+		static const unsigned int _indices [] = {0, 4, 5, 5, 1, 0, 1, 5, 6, 6, 2, 1, 2, 6, 7, 7, 3, 2};
 
 		DX8IndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
-		for (unsigned short i = 0; i < TriangleCount * VERTICES_PER_TRIANGLE; i++) {
+		for (unsigned int i = 0; i < TriangleCount * VERTICES_PER_TRIANGLE; i++) {
 			indices [i] = _indices [i];
 		}
 	}
@@ -949,7 +952,7 @@ void SkyObjectClass::Render()
 
 		// Copy the vertices into the dynamic vertex buffer.
 		// NOTE: Vertex normals and stage 1 UV's are uninitialized.
-		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(VertexCount));
+		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(VertexCount));
 		{
 			DynamicVBAccessClass::WriteLockClass lock (&dynamicvb);
 			VertexFormatXYZNDUV2 *vertex = lock.Get_Formatted_Vertex_Array();
@@ -970,7 +973,7 @@ void SkyObjectClass::Render()
 		DX8Wrapper::Set_Shader (Shader);
 		DX8Wrapper::Set_Index_Buffer (IndexBuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
-		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(TriangleCount), 0, static_cast<unsigned short>(VertexCount));
+		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(TriangleCount), 0, static_cast<unsigned int>(VertexCount));
 	}
 }
 
@@ -1002,7 +1005,7 @@ CloudLayerClass::CloudLayerClass (float maxdistance, const char *texturename, co
 
 	unsigned			row, segment;
 	unsigned			v;
-	unsigned short i;
+	unsigned int i;
 	float				longitude, latitude;
 	float				x, y, z;
 	float				scale;
@@ -1027,10 +1030,10 @@ CloudLayerClass::CloudLayerClass (float maxdistance, const char *texturename, co
 	}
 
 	// Define triangles.
-	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned short>(TriangleCount * VERTICES_PER_TRIANGLE)));
+	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned int>(TriangleCount * VERTICES_PER_TRIANGLE)));
 	{
 		DX8IndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
 		i = 0;
 		for (row = 0; row < RowCount; row++) {
@@ -1039,19 +1042,19 @@ CloudLayerClass::CloudLayerClass (float maxdistance, const char *texturename, co
 
 				// Is this not the last segment?
 				if (segment < segmentcount - 1) {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(v + RowCount + 1);
-					indices [i + 2] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 3] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(v + RowCount + 1);
+					indices [i + 2] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 3] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				} else {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(row);
-					indices [i + 2] = static_cast<unsigned short>(row + 1);
-					indices [i + 3] = static_cast<unsigned short>(row + 1);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(row);
+					indices [i + 2] = static_cast<unsigned int>(row + 1);
+					indices [i + 3] = static_cast<unsigned int>(row + 1);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				}
 				v += RowCount + 1;
 				i += 6;
@@ -1303,7 +1306,7 @@ void CloudLayerClass::Render()
 
 		// Copy the vertices into the dynamic vertex buffer.
 		// NOTE: Vertex normals and stage 1 UV's are uninitialized.
-		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(VertexCount));
+		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(VertexCount));
 		{
 			DynamicVBAccessClass::WriteLockClass lock (&dynamicvb);
 			VertexFormatXYZNDUV2 *vertex = lock.Get_Formatted_Vertex_Array();
@@ -1324,7 +1327,7 @@ void CloudLayerClass::Render()
 		DX8Wrapper::Set_Shader (Shader);
 		DX8Wrapper::Set_Index_Buffer (IndexBuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
-		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(TriangleCount), 0, static_cast<unsigned short>(VertexCount));
+		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(TriangleCount), 0, static_cast<unsigned int>(VertexCount));
 	}
 }
 
@@ -1354,7 +1357,7 @@ SkyGlowClass::SkyGlowClass (float radius)
 	unsigned			v;
 	float				latitude;
 	float				x, y, z;
-	unsigned short i;
+	unsigned int i;
 
 	VertexCount	  = (RowCount + 1) * segmentcount;
 	TriangleCount = segmentcount * (RowCount * 2);
@@ -1378,10 +1381,10 @@ SkyGlowClass::SkyGlowClass (float radius)
 	}
 
 	// Define triangles.
-	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned short>(TriangleCount * VERTICES_PER_TRIANGLE)));
+	IndexBuffer = NEW_REF (DX8IndexBufferClass, (static_cast<unsigned int>(TriangleCount * VERTICES_PER_TRIANGLE)));
 	{
 		DX8IndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
 		i = 0;
 		for (row = 0; row < RowCount; row++) {
@@ -1390,19 +1393,19 @@ SkyGlowClass::SkyGlowClass (float radius)
 
 				// Is this not the last segment?
 				if (segment < segmentcount - 1) {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(v + RowCount + 1);
-					indices [i + 2] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 3] = static_cast<unsigned short>(v + RowCount + 2);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(v + RowCount + 1);
+					indices [i + 2] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 3] = static_cast<unsigned int>(v + RowCount + 2);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				} else {
-					indices [i + 0] = static_cast<unsigned short>(v);
-					indices [i + 1] = static_cast<unsigned short>(row);
-					indices [i + 2] = static_cast<unsigned short>(row + 1);
-					indices [i + 3] = static_cast<unsigned short>(row + 1);
-					indices [i + 4] = static_cast<unsigned short>(v + 1);
-					indices [i + 5] = static_cast<unsigned short>(v);
+					indices [i + 0] = static_cast<unsigned int>(v);
+					indices [i + 1] = static_cast<unsigned int>(row);
+					indices [i + 2] = static_cast<unsigned int>(row + 1);
+					indices [i + 3] = static_cast<unsigned int>(row + 1);
+					indices [i + 4] = static_cast<unsigned int>(v + 1);
+					indices [i + 5] = static_cast<unsigned int>(v);
 				}
 				v += RowCount + 1;
 				i += 6;
@@ -1527,7 +1530,7 @@ void SkyGlowClass::Render()
 
 		// Copy the vertices into a dynamic vertex buffer.
 		// NOTE: Vertex normals and UV's are uninitialized.
-		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(VertexCount));
+		DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(VertexCount));
 		{
 			DynamicVBAccessClass::WriteLockClass lock (&dynamicvb);
 			VertexFormatXYZNDUV2 *vertex = lock.Get_Formatted_Vertex_Array();
@@ -1545,7 +1548,7 @@ void SkyGlowClass::Render()
 		DX8Wrapper::Set_Shader (Shader);
 		DX8Wrapper::Set_Index_Buffer (IndexBuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
-		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(TriangleCount), 0, static_cast<unsigned short>(VertexCount));
+		DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(TriangleCount), 0, static_cast<unsigned int>(VertexCount));
 	}
 }
 
@@ -1590,7 +1593,32 @@ LightningBoltClass::LightningBoltClass (int branchcount, Matrix3D &m, float leng
 		x = x + _RandomNumber (-randomness, +randomness) * 0.5f * oorandomness * amplitude;
 	}
 
-	Set_Points (vertexcount, worldvertex);
+	// Finer, jagged detail between the coarse random-walk points (fixed per bolt, so it does not crawl):
+	// three levels of midpoint displacement across the bolt, each half as strong.
+	{
+		const unsigned levels = 3;
+		std::vector<Vector3> points (localvertex, localvertex + vertexcount);
+		float offset = (vertexcount > 1 ? length * oomaxvertexcountminusone : 1.0f) * 0.30f;
+		for (unsigned level = 0; level < levels && points.size() > 1; level++) {
+			std::vector<Vector3> refined;
+			refined.reserve (points.size() * 2);
+			for (size_t p = 0; p + 1 < points.size(); p++) {
+				Vector3 mid = (points [p] + points [p + 1]) * 0.5f;
+				mid.X += _RandomNumber (-randomness, +randomness) * oorandomness * offset;
+				refined.push_back (points [p]);
+				refined.push_back (mid);
+			}
+			refined.push_back (points.back());
+			points.swap (refined);
+			offset *= 0.5f;
+		}
+		FinePoints.resize (points.size());
+		for (size_t p = 0; p < points.size(); p++) {
+			FinePoints [p] = m * points [p];
+		}
+		CoarsePoints.assign (worldvertex, worldvertex + vertexcount);
+		Set_Points ((unsigned) FinePoints.size(), FinePoints.data());
+	}
 	texture = WW3DAssetManager::Get_Instance()->Get_Texture (texturename, TextureClass::MIP_LEVELS_3);
 	Set_Texture (texture);
 	REF_PTR_RELEASE (texture);
@@ -1781,6 +1809,25 @@ void LightningBoltClass::Render (RenderInfoClass &rinfo)
 			// NOTE: Copy and restore the object to world space transform because Render_Seg_Line()
 			// will modify it (because it is a render-object function).
 			DX8Wrapper::Get_Transform (D3DTS_WORLD, t);
+
+			// Glow (the main bolt only: on the thin branches' short, steep segments it shows as ribbons):
+			// the coarse path (wide quads along the fine zig-zag fan out into spikes), wider, dimmer and
+			// bluish, under the bolt.
+			const float width = Get_Width();
+			if (width >= 0.4f) {
+				const Vector3	glowtint (0.30f, 0.36f, 0.50f);
+				Vector3			color;
+				Get_Color (color);
+				Set_Points ((unsigned) CoarsePoints.size(), CoarsePoints.data());
+				Set_Width (width * 5.0f);
+				Set_Color (Vector3 (color.X * glowtint.X, color.Y * glowtint.Y, color.Z * glowtint.Z));
+				SegmentedLineClass::Render_Seg_Line (rinfo);
+				DX8Wrapper::Set_Transform (D3DTS_WORLD, t);
+				Set_Width (width);
+				Set_Color (color);
+				Set_Points ((unsigned) FinePoints.size(), FinePoints.data());
+			}
+
 			SegmentedLineClass::Render_Seg_Line (rinfo);
 			DX8Wrapper::Set_Transform (D3DTS_WORLD, t);
 		}
@@ -1876,6 +1923,7 @@ LightningClass::LightningClass (float extent, float startdistance, float enddist
 	LightningSource->Set_Texture (lightningsourcetexturename);
 
 	ThunderPosition	= o * (extent * Distance);
+	SkyDirection		= o;
 	majorsampleindex	= std::min ((unsigned) (Distance * majorsamplecount), majorsamplecount - 1);
 	minorsampleindex	= _RandomNumber (0, minorsamplecount - 1);
 	ThunderSampleName = _thundersamplename [majorsampleindex][minorsampleindex];
@@ -1958,6 +2006,14 @@ bool LightningClass::Update (Matrix3D &t, Vector3 &additivecolor, SoundEnvironme
 
   		color = white * _intensities [phase];
   		LightningSource->Configure (color);
+
+		// The flash lights the level (dynamic lights, ray traced renderers): a bluish light far out where the
+		// bolt comes from, reaching the whole view, with shadows from that side. Fainter for farther bolts.
+		{
+			const float flash = _intensities [phase] * std::max (1.0f - Distance, minglowintensity);
+			const float away  = 250.0f;
+			TransientLights::Add_Frame (t.Get_Translation() + SkyDirection * away, blue * (0.75f * flash), away + 350.0f);
+		}
   		LightningSource->Set_Visibility (true);
 
   	} else {
@@ -2838,10 +2894,21 @@ void SkyClass::Update (SceneClass *mainscene, const Vector3 &cameraposition)
 			}
 		}
 
+		// Test hook: OPENW3D_CAPTURE_LIGHTNING=<heading in degrees> holds one bolt that way and one opposite
+		// at their brightest (for captures of the lightning).
+		static const char *test_lightning = getenv ("OPENW3D_CAPTURE_LIGHTNING");
+		if (test_lightning != nullptr && *test_lightning != '\0' && Lightning [l] == nullptr) {
+			const float heading = DEG_TO_RADF ((float) atof (test_lightning) + 180.0f * l);
+			Lightning [l] = new LightningClass (Extent, 0.15f, 0.15f, heading, 0.0f);
+		}
+
 		if (Lightning [l] != nullptr) {
 
 			Vector3 lightningcolor;
 
+			if (test_lightning != nullptr && *test_lightning != '\0') {
+				Lightning [l]->Hold();
+			}
 			if (!Lightning [l]->Update (t, lightningcolor, SoundEnvironment)) {
 
 				// Lightning has played out - so remove it.
@@ -3770,6 +3837,10 @@ void BackgroundMgrClass::Update (PhysicsSceneClass *mainscene, CameraClass *came
 	intensity = 1.0f - (0.5f * (cloudcover + gloominess));
 	dazzleintensity = (0.75f * intensity) + 0.25f;
 	dazzlecolor = _Sky->Get_Sun()->Get_Color() * dazzleintensity;
+	if (RhiDevice *device = DX8Wrapper::_Get_D3D_Device8()) {		// (clouds passing before the sun: skyweather.cpp)
+		const Vector3 eye = camera->Get_Position();
+		dazzlecolor *= device->GetSunThroughClouds (&eye.X);
+	}
 	if (intensity < minlensflareintensity) {
 		lensflareintensity = 0.0f;
 	} else {

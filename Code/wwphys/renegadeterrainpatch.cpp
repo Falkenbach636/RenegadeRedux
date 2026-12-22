@@ -436,7 +436,7 @@ RenegadeTerrainPatchClass::Render_Procedural_Material_Pass(MaterialPassClass * m
 			DynamicIBAccessClass dynamic_ib(buftype,temp_apt.Count() * 3);
 			{
 				DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-				unsigned short * indices = lock.Get_Index_Array();
+				unsigned int * indices = lock.Get_Index_Array();
 				const TriIndex * polys = Model->Get_Polygon_Array();
 
 				for (int i=0; i < temp_apt.Count(); i++)
@@ -445,9 +445,9 @@ RenegadeTerrainPatchClass::Render_Procedural_Material_Pass(MaterialPassClass * m
 					unsigned v1 = polys[temp_apt[i]].J;
 					unsigned v2 = polys[temp_apt[i]].K;
 
-					indices[i*3 + 0] = (unsigned short)v0;
-					indices[i*3 + 1] = (unsigned short)v1;
-					indices[i*3 + 2] = (unsigned short)v2;
+					indices[i*3 + 0] = (unsigned int)v0;
+					indices[i*3 + 1] = (unsigned int)v1;
+					indices[i*3 + 2] = (unsigned int)v2;
 
 					min_v = WWMath::Min(v0,min_v);
 					min_v = WWMath::Min(v1,min_v);
@@ -503,7 +503,7 @@ RenegadeTerrainPatchClass::Render_Procedural_Material_Pass(MaterialPassClass * m
 			//
 			//	Draw the mesh!
 			//
-			DX8Wrapper::Draw_Triangles (BUFFER_TYPE_DYNAMIC_DX8, 0, static_cast<unsigned short>(poly_count), 0, static_cast<unsigned short>(vert_count));
+			DX8Wrapper::Draw_Triangles (BUFFER_TYPE_DYNAMIC_DX8, 0, static_cast<unsigned int>(poly_count), 0, static_cast<unsigned int>(vert_count));
 		}
 //	}
 }
@@ -590,7 +590,7 @@ RenegadeTerrainPatchClass::Render_By_Texture (int texture_index, int pass_type)
 	//
 	//	Draw the mesh!
 	//
-	DX8Wrapper::Draw_Triangles (BUFFER_TYPE_DYNAMIC_DX8, 0, static_cast<unsigned short>(poly_count), 0, static_cast<unsigned short>(vert_count));
+	DX8Wrapper::Draw_Triangles (BUFFER_TYPE_DYNAMIC_DX8, 0, static_cast<unsigned int>(poly_count), 0, static_cast<unsigned int>(vert_count));
 	return ;
 }
 
@@ -672,8 +672,8 @@ RenegadeTerrainPatchClass::Build_Rendering_Buffers (int texture_index, int pass_
 	//
 	//	Allocate the vertex and index buffers
 	//
-	material_pass->IndexBuffers[pass_type]		= new DX8IndexBufferClass (static_cast<unsigned short>(poly_count * 3));
-	material_pass->VertexBuffers[pass_type]	= new DX8VertexBufferClass (DX8_FVF_XYZNDUV1, static_cast<unsigned short>(vert_count));
+	material_pass->IndexBuffers[pass_type]		= new DX8IndexBufferClass (static_cast<unsigned int>(poly_count * 3));
+	material_pass->VertexBuffers[pass_type]	= new DX8VertexBufferClass (DX8_FVF_XYZNDUV1, static_cast<unsigned int>(vert_count));
 
 	//
 	// Write index data to index buffers
@@ -686,7 +686,7 @@ RenegadeTerrainPatchClass::Build_Rendering_Buffers (int texture_index, int pass_
 		//	Lock the index buffer
 		//
 		IndexBufferClass::WriteLockClass lock (material_pass->IndexBuffers[pass_type]);
-		unsigned short * indices = lock.Get_Index_Array();
+		unsigned int * indices = lock.Get_Index_Array();
 
 		//
 		//	Now, compose the triangles by indexing the verts into the vertex buffer
@@ -717,13 +717,13 @@ RenegadeTerrainPatchClass::Build_Rendering_Buffers (int texture_index, int pass_
 			//
 			//	Add the current quad to the index buffer
 			//
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v0_index];
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v2_index];
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v3_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v0_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v2_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v3_index];
 
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v2_index];
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v0_index];
-			indices[ib_index ++] = (unsigned short)vertex_index_map[v1_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v2_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v0_index];
+			indices[ib_index ++] = (unsigned int)vertex_index_map[v1_index];
 		}
 
 	} // end scope for lock

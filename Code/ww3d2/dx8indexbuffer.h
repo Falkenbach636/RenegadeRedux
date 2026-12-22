@@ -50,7 +50,7 @@
 
 class DX8Wrapper;
 class SortingRendererClass;
-struct IDirect3DIndexBuffer9;
+class RhiIndexBuffer;
 class DX8IndexBufferClass;
 class SortingIndexBufferClass;
 
@@ -61,12 +61,12 @@ class IndexBufferClass : public RefCountClass
 protected:
 	virtual ~IndexBufferClass();
 public:
-	IndexBufferClass(unsigned type, unsigned short index_count);
+	IndexBufferClass(unsigned type, unsigned int index_count);
 
 	void Copy(unsigned int* indices,unsigned start_index,unsigned index_count);
 	void Copy(unsigned short* indices,unsigned start_index,unsigned index_count);
 
-	inline unsigned short Get_Index_Count() const { return index_count; }
+	inline unsigned int Get_Index_Count() const { return index_count; }
 
 	inline unsigned Type() const { return type; }
 
@@ -77,23 +77,23 @@ public:
 	class WriteLockClass
 	{
 		IndexBufferClass* index_buffer;
-		unsigned short* indices;
+		unsigned int* indices;
 	public:
 		WriteLockClass(IndexBufferClass* index_buffer);
 		~WriteLockClass();
 
-		unsigned short* Get_Index_Array() { return indices; }
+		unsigned int* Get_Index_Array() { return indices; }
 	};
 
 	class AppendLockClass
 	{
 		IndexBufferClass* index_buffer;
-		unsigned short* indices;
+		unsigned int* indices;
 	public:
 		AppendLockClass(IndexBufferClass* index_buffer,unsigned start_index, unsigned index_range);
 		~AppendLockClass();
 
-		unsigned short* Get_Index_Array() { return indices; }
+		unsigned int* Get_Index_Array() { return indices; }
 	};
 
 	static unsigned Get_Total_Buffer_Count();
@@ -102,7 +102,7 @@ public:
 
 protected:
 	mutable int					engine_refs;
-	unsigned short				index_count;		// number of indices
+	unsigned int				index_count;		// number of indices
 	unsigned						type;
 };
 
@@ -115,19 +115,19 @@ class DynamicIBAccessClass
 	friend SortingRendererClass;
 
 	unsigned Type;
-	unsigned short IndexCount;
-	unsigned short IndexBufferOffset;
+	unsigned int IndexCount;
+	unsigned int IndexBufferOffset;
 	IndexBufferClass* IndexBuffer;
 
 	void Allocate_Sorting_Dynamic_Buffer();
 	void Allocate_DX8_Dynamic_Buffer();
 
 public:
-	DynamicIBAccessClass(unsigned short type, unsigned short index_count);
+	DynamicIBAccessClass(unsigned int type, unsigned int index_count);
 	~DynamicIBAccessClass();
 
 	unsigned Get_Type() const { return Type; }
-	unsigned short Get_Index_Count() const { return IndexCount; }
+	unsigned int Get_Index_Count() const { return IndexCount; }
 
 	// Call at the end of the execution, or at whatever time you wish to release
 	// the recycled dynamic index buffer.
@@ -139,11 +139,11 @@ public:
 	class WriteLockClass
 	{
 		DynamicIBAccessClass* DynamicIBAccess;
-		unsigned short* Indices;
+		unsigned int* Indices;
 	public:
 		WriteLockClass(DynamicIBAccessClass* ib_access);
 		~WriteLockClass();
-		unsigned short* Get_Index_Array() { return Indices; }
+		unsigned int* Get_Index_Array() { return Indices; }
 	};
 
 	friend WriteLockClass;
@@ -166,16 +166,16 @@ public:
 		USAGE_NPATCHES=4
 	};
 
-	DX8IndexBufferClass(unsigned short index_count,UsageType usage=USAGE_DEFAULT);
+	DX8IndexBufferClass(unsigned int index_count,UsageType usage=USAGE_DEFAULT);
 	~DX8IndexBufferClass();
 
 	void Copy(unsigned int* indices,unsigned start_index,unsigned index_count);
 	void Copy(unsigned short* indices,unsigned start_index,unsigned index_count);
 
-	inline IDirect3DIndexBuffer9* Get_DX8_Index_Buffer()	{ return index_buffer; }
+	inline RhiIndexBuffer* Get_DX8_Index_Buffer()	{ return index_buffer; }
 
 private:
-	IDirect3DIndexBuffer9*	index_buffer;		// actual dx8 index buffer
+	RhiIndexBuffer*	index_buffer;		// actual dx8 index buffer
 };
 
 
@@ -188,11 +188,11 @@ class SortingIndexBufferClass : public IndexBufferClass
 	friend IndexBufferClass::AppendLockClass;
 	friend DynamicIBAccessClass::WriteLockClass;
 public:
-	SortingIndexBufferClass(unsigned short index_count);
+	SortingIndexBufferClass(unsigned int index_count);
 	~SortingIndexBufferClass();
 
 protected:
-	unsigned short* index_buffer;
+	unsigned int* index_buffer;
 };
 
 #endif //DX8INDEXBUFFER_H

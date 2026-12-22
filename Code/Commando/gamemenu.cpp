@@ -231,6 +231,7 @@ void
 MenuGameModeClass2::Deactivate (void)
 {
 	WWMEMLOG(MEM_GAMEDATA);
+	WWUI_Menu_Trace ("menu mode deactivated (back to the game)");
 	//
 	//	Resume game sounds as necessary
 	//

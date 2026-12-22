@@ -160,6 +160,7 @@
 #include "lightsolve.h"
 #include "lightsolvecontext.h"
 #include "debugbreak.h"
+#include "resolutionchange.h"
 
 
 
@@ -3615,6 +3616,7 @@ public:
 				rect.Bottom = float(resos[i].Height);
 
 				Render2DClass::Set_Screen_Resolution(rect);
+				Screen_Resolution_Changed();	// OpenW3D: re-layout everything that cached the screen size
 				Print( "Resolution changed to %d * %d, %d bits\n", resos[i].Width,resos[i].Height,resos[i].BitDepth);
 			}
 			else {

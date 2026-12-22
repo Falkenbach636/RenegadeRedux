@@ -64,6 +64,7 @@
 #include "buildingaggregate.h"
 #include "persistfactory.h"
 #include <algorithm>
+#include "ww3d.h"
 
 
 #define MIN_FOV				0.02f
@@ -73,6 +74,9 @@
 #define CCAMERA_FARZ							300.0f			// far clip plane distance
 #define CCAMERA_SHRINK_NEARZ_DIST		0.5f				// third person distance below which we start shrinking nearz
 #define CCAMERA_MIN_NEARZ					0.2f				// how small nearz gets when we're up against a wall
+
+// Far clip plane with the draw distance setting applied (scale 1 = original)
+static inline float Draw_Far_Clip( float farz )	{ return farz * PhysicsSceneClass::Get_Draw_Distance_Scale(); }
 
 
 Vector3	FirstPersonOffsetTweak( 0, 0, 0 );
@@ -326,12 +330,14 @@ CCameraClass::CCameraClass() :
 	SniperDistance( 0 ),
 	SniperListener( nullptr ),
 	SnapShotMode( SNAPSHOT_OFF ),
+	CaptureTransform( true ),
+	HasCaptureOverride( false ),
 	WeaponHelpTimer( 0 ),
 	WeaponHelpTargetID( 0 ),
 	LagPersistTimer( 0 ),
 	DisableLag( false )
 {
-	Set_Clip_Planes( NearClipPlane, FarClipPlane );
+	Set_Clip_Planes( NearClipPlane, Draw_Far_Clip( FarClipPlane ) );
 	Set_View_Plane( DEG_TO_RAD( 90.0 ) );
 
 	SniperListener = new Listener3DClass;
@@ -597,6 +603,27 @@ void	Convert_World_To_Camera( Matrix3D * tm )
 	tm->Rotate_Z( DEG_TO_RADF(-90.0) );
 }
 
+float	CCameraClass::FieldOfViewDegrees = 0.0f;
+
+void	CCameraClass::Apply_Field_Of_View( float profile_fov )
+{
+	if ( FieldOfViewDegrees <= 0.0f ) {
+		Set_View_Plane( profile_fov );		// original: 4:3, stretched to the screen
+		return;
+	}
+	int w = 0, h = 0, bits = 0;
+	bool windowed = false;
+	WW3D::Get_Render_Target_Resolution( w, h, bits, windowed );
+	const float aspect = ( w > 0 && h > 0 ) ? float( w ) / float( h ) : 4.0f / 3.0f;
+	// The profile's field of view relative to the normal 75 degrees, applied to the chosen one.
+	const float base = tanf( DEG_TO_RADF( 75.0f ) * 0.5f );
+	const float chosen = tanf( DEG_TO_RADF( WWMath::Clamp( FieldOfViewDegrees, 50.0f, 130.0f ) ) * 0.5f );
+	const float half_width_43 = tanf( profile_fov * 0.5f ) * ( chosen / base );
+	const float half_height = half_width_43 * 0.75f;
+	const float half_width = half_height * aspect;
+	Set_View_Plane( Vector2( -half_width, -half_height ), Vector2( half_width, half_height ) );
+}
+
 void	CCameraClass::Use_Host_Model( void )
 {
 	WWASSERT( HostModel );
@@ -606,7 +633,7 @@ void	CCameraClass::Use_Host_Model( void )
 	if ( !CinematicSnipingEnabled ) {
 		CurrentProfile->FOV = DEG_TO_RADF( 75.0f );
 	}
-	Set_View_Plane( CurrentProfile->FOV );
+	Apply_Field_Of_View( CurrentProfile->FOV );
 
 #ifdef ATI_DEMO_HACK
 	static GameObjReference DemoFocusObject;
@@ -714,6 +741,11 @@ void	Unignore_Star_And_Vehicle( void )
 */
 void CCameraClass::Update()
 {
+	if ( HasCaptureOverride ) {
+		Set_Transform( CaptureTransform );
+		return;
+	}
+
 	Handle_Input();
 
 	WWASSERT( CurrentProfile );
@@ -817,7 +849,7 @@ void CCameraClass::Update()
 		LastHeading	= Heading;
 	}
 
-	Set_View_Plane( profile.FOV );	// Apply Zoom
+	Apply_Field_Of_View( profile.FOV );	// Apply Zoom
 
 
 	// Calculate the Camera Transform
@@ -863,7 +895,7 @@ void CCameraClass::Update()
 		// Have to Set_Transform so that the camera can calculate the box for us
 		CastResultStruct res;
 		Set_Transform(intermediate_tm);
-		Set_Clip_Planes( NearClipPlane,FarClipPlane );
+		Set_Clip_Planes( NearClipPlane,Draw_Far_Clip( FarClipPlane ) );
 		OBBoxClass box = Get_Near_Clip_Bounding_Box();
 		PhysOBBoxCollisionTestClass boxtest(	box,
 															end_pos - intermediate_pos,
@@ -918,7 +950,7 @@ void CCameraClass::Update()
 		// Have to Set_Transform so that the camera can calculate the box for us
 		CastResultStruct res;
 		Set_Transform(tm);
-		Set_Clip_Planes(NearClipPlane,FarClipPlane);
+		Set_Clip_Planes(NearClipPlane,Draw_Far_Clip(FarClipPlane));
 		OBBoxClass box = Get_Near_Clip_Bounding_Box();
 
 		Vector3 null_vec(0.0f,0.0f,0.0f);
@@ -932,9 +964,9 @@ void CCameraClass::Update()
 		// Set the near clip plane depending on whether the default near clip plane
 		// intersected any geometry
 		if (res.StartBad) {
-			Set_Clip_Planes(CCAMERA_MIN_NEARZ,FarClipPlane);
+			Set_Clip_Planes(CCAMERA_MIN_NEARZ,Draw_Far_Clip(FarClipPlane));
 		} else {
-			Set_Clip_Planes(NearClipPlane,FarClipPlane);
+			Set_Clip_Planes(NearClipPlane,Draw_Far_Clip(FarClipPlane));
 		}
 
 		Unignore_Star_And_Vehicle();
@@ -1417,9 +1449,9 @@ void	CCameraClass::Handle_Input( void )
 				FarClipPlane /= 1.1f;
 				fog_start /= 1.1f;
 			}
-			COMBAT_SCENE->Set_Fog_Range( fog_start, FarClipPlane );
+			COMBAT_SCENE->Set_Fog_Range( fog_start, Draw_Far_Clip( FarClipPlane ) );
 			Debug_Say(( "FarClipPlane %f\n", FarClipPlane ));
-			Set_Clip_Planes( NearClipPlane, FarClipPlane );
+			Set_Clip_Planes( NearClipPlane, Draw_Far_Clip( FarClipPlane ) );
 		}
 
 	}

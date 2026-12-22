@@ -67,6 +67,7 @@ public:
 
 	void				Initialize (void);
 	void				Shutdown (void);
+	void				Update_Screen_Size (void);	// OpenW3D: after a live resolution change
 
 	//
 	//	Visibility methods

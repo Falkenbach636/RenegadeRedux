@@ -1,0 +1,284 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Ray traced volumetric fog / light scattering (vk_volumetric.cpp, OPENW3D_VOLUMETRIC). Per pixel the
+// view ray is marched from the eye to the surface (sky: to MAX distance) through a thin participating
+// medium derived from the level's fog, with STEPS samples spaced quadratically (denser near the eye) and
+// offset by per-pixel / per-frame noise (the temporal upscaler averages it). At each sample:
+//   - the sun: one shadow ray towards it; lit samples scatter the sun's colour with a Henyey-Greenstein
+//     phase (forward peaked, SUN_G): light shafts through gaps, glow around the sun;
+//   - the level's lights (rt_lights, light grid cell of the sample): one picked in proportion to what it
+//     sends there (W3D linear fall-off x spot cone), one shadow ray, weighted by 1 / its probability,
+//     phase LIGHT_G: halos around lamps, spot light cones;
+//   - extinction: density x a mild height fall-off (W3D is Z-up), the segment integrated analytically
+//     (in-scatter x (1 - exp(-sigma dt)) x transmittance so far, energy conserving). In-scatter is
+//     the fog colour (ambient) + (sun + lamps) x strength.
+// The march stops once the transmittance is low. The scene's FFP fog is already in the colour, so the
+// composite stays subtle: result = scene x transmittance + in-scatter.
+//   scene_color (binding 3)   the world image (SceneColor)
+//   result      (binding 2)   composited colour, a = 1
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int STEPS = 16;			// march samples per pixel (capped at 64)
+layout(constant_id = 1) const float SUN_G = 0.4;		// Henyey-Greenstein anisotropy of sun light
+layout(constant_id = 2) const float LIGHT_G = 0.2;		// ... of the level's lights
+layout(constant_id = 3) const float HEIGHT_FALLOFF = 0.015;	// density x exp(-falloff x (z - eye z)), per metre
+layout(constant_id = 4) const float SUN_ANGLE = 0.02;	// angular radius of the sun disc (radians)
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D half_fog;		// second run: the first run's result
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid, + 2 in the second run (upsample and apply)
+	vec4 params;		// x = extinction per metre, y = in-scatter strength, z = fog colour (D3DCOLOR bits), w = max distance
+} pc;
+
+const float PI = 3.14159265;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+vec2 random2(ivec2 p, uint i)
+{
+	uint h = hash(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ hash(uint(pc.eye.w) * 97u + i));
+	return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+// Interleaved gradient noise: a well spread per-pixel march offset (changes with the frame seed).
+float march_offset(ivec2 p)
+{
+	vec2 q = vec2(p) + 5.588238 * mod(pc.eye.w, 64.0);
+	return fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
+}
+
+void basis(vec3 n, out vec3 t, out vec3 b)
+{
+	t = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0, 0, 1)) : cross(n, vec3(1, 0, 0)));
+	b = cross(n, t);
+}
+
+bool blocked(vec3 origin, vec3 direction, float range)
+{
+	rayQueryEXT q;
+	// Foliage and fences (alpha-tested) don't count: testing their texels made this pass cost 30 ms between trees.
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, RT_CASTS, origin, 0.02, direction, range);
+	while (rayQueryProceedEXT(q)) {
+	}
+	return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// Henyey-Greenstein phase; cos_theta between the view ray and the direction towards the light.
+float phase_hg(float cos_theta, float g)
+{
+	float g2 = g * g;
+	float denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+	return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// What light i sends to a point of the medium at 'world' (no visibility, no phase), and the unit
+// direction towards it.
+vec3 light_at(int i, vec3 world, out vec3 l)
+{
+	RtLight light = rt_lights[i];
+	vec3 to_light = light.position.xyz - world;
+	float d = length(to_light);
+	l = vec3(0.0, 0.0, 1.0);
+	if (d >= light.color.w || d < 1e-3) {
+		return vec3(0.0);
+	}
+	l = to_light / d;
+	float atten = clamp((light.color.w - d) / max(light.color.w - light.position.w, 1e-3), 0.0, 1.0);
+	if (light.spot.w > -1.5) {
+		atten *= clamp((dot(light.spot.xyz, -l) - light.spot.w) / max(1.0 - light.spot.w, 1e-3), 0.0, 1.0);
+	}
+	return light.color.rgb * atten;
+}
+
+// Second run: the half resolution fog between the four nearest samples, those at another depth left out.
+void apply_fog(ivec2 p)
+{
+	vec4 color = texelFetch(scene_color, p, 0);
+	float max_distance = pc.params.w;
+	float depth = texelFetch(scene_depth, p, 0).r;
+	float here = depth >= 1.0 ? max_distance : min(length(world_at(vec2(p), depth) - pc.eye.xyz), max_distance);
+	ivec2 last = (ivec2(pc.render.xy) - 1) / 2;
+	vec2 at = vec2(p) * 0.5;
+	ivec2 base = ivec2(floor(at));
+	vec2 f = at - vec2(base);
+	vec4 sum = vec4(0.0);
+	float total = 0.0;
+	for (int k = 0; k < 4; ++k) {
+		ivec2 q = min(base + ivec2(k & 1, k >> 1), last);
+		float d = texelFetch(scene_depth, q * 2, 0).r;
+		float there = d >= 1.0 ? max_distance : min(length(world_at(vec2(q * 2), d) - pc.eye.xyz), max_distance);
+		float w = ((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y) + 0.001;
+		w *= exp(-abs(there - here) / (here * 0.05 + 0.1)) + 1e-4;
+		sum += texelFetch(half_fog, q, 0) * w;
+		total += w;
+	}
+	vec4 medium = sum / total;
+	// Ambient in-scatter: the level's fog colour, the colour its FFP fog fades to. A thick medium so
+	// converges on what the game shows in its own fog instead of darkening the scene; the sun and the
+	// lamps add shafts and halos on top (scaled by strength).
+	// Without fog (black or no fog colour) the haze takes the pixel's own colour: it only adds light.
+	vec3 fog = unpackUnorm4x8(floatBitsToUint(pc.params.z)).zyx;
+	vec3 ambient_light = dot(fog, vec3(0.299, 0.587, 0.114)) > 0.02 ? fog : color.rgb;
+	imageStore(result, p, vec4(color.rgb * medium.a + medium.rgb + ambient_light * (1.0 - medium.a), color.a));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	if (pc.sun.w > 1.5) {
+		apply_fog(p);
+		return;
+	}
+	// First run: one pixel of every 2 x 2 (the top left one), written to the image's top left quarter.
+	if (p.x * 2 >= int(pc.render.x) || p.y * 2 >= int(pc.render.y)) {
+		return;
+	}
+	ivec2 cell = p;
+	p *= 2;
+	float density = pc.params.x;
+	float strength = pc.params.y;
+	float max_distance = pc.params.w;
+	if (density <= 0.0 || max_distance <= 0.0) {
+		imageStore(result, cell, vec4(0.0, 0.0, 0.0, 1.0));
+		return;
+	}
+
+	// The view ray: to the surface, or to the max distance (sky).
+	float depth = texelFetch(scene_depth, p, 0).r;
+	vec3 view_dir;
+	float distance;
+	if (depth >= 1.0) {
+		vec3 far_point = world_at(vec2(p), 0.5);
+		view_dir = normalize(far_point - pc.eye.xyz);
+		distance = max_distance;
+	} else {
+		vec3 world = world_at(vec2(p), depth);
+		distance = length(world - pc.eye.xyz);
+		view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+		distance = min(distance, max_distance);
+	}
+	if (distance <= 0.05) {
+		imageStore(result, cell, vec4(0.0, 0.0, 0.0, 1.0));
+		return;
+	}
+
+	// Medium colour: white, tinted towards the fog colour (luminance kept).
+	vec3 fog = unpackUnorm4x8(floatBitsToUint(pc.params.z)).zyx;
+	float fog_luma = dot(fog, vec3(0.299, 0.587, 0.114));
+	vec3 tint = fog_luma > 0.02 ? mix(vec3(1.0), fog / fog_luma, 0.5) : vec3(1.0);
+
+	bool sun_on = pc.sun.w > 0.5;		// (1 here, 3 in the second run)
+	vec3 sun_radiance = rt_sun_color.rgb * phase_hg(dot(view_dir, pc.sun.xyz), SUN_G);
+	sun_on = sun_on && dot(sun_radiance, vec3(1.0)) > 1e-4;
+	vec3 sun_t, sun_b;
+	basis(pc.sun.xyz, sun_t, sun_b);
+
+	int dynamic_first = int(rt_lights_header.x);
+	int dynamic_count = int(rt_previous_eye.w);
+	int steps = clamp(STEPS, 1, 64);
+	float inv_n2 = 1.0 / float(steps * steps);
+	float jitter = march_offset(p);
+	float transmittance = 1.0;
+	vec3 inscatter = vec3(0.0);
+	for (int k = 0; k < steps; ++k) {
+		// Quadratic spacing: sample k at distance x ((k + jitter) / n)^2, segment length x (2k + 1) / n^2.
+		float u = (float(k) + jitter) / float(steps);
+		float t = distance * u * u;
+		float dt = distance * float(2 * k + 1) * inv_n2;
+		vec3 x = pc.eye.xyz + view_dir * t;
+		float sigma = density * clamp(exp(-HEIGHT_FALLOFF * (x.z - pc.eye.z)), 0.25, 4.0);
+		float absorbed = 1.0 - exp(-sigma * dt);	// of the light entering this segment
+
+		vec3 radiance = vec3(0.0);
+		if (sun_on) {
+			vec2 r = random2(p, 17u + uint(k));
+			float radius = sqrt(r.x) * SUN_ANGLE;
+			float angle = r.y * 6.2831853;
+			vec3 direction = normalize(pc.sun.xyz + (sun_t * cos(angle) + sun_b * sin(angle)) * radius);
+			if (!blocked(x, direction, 10000.0)) {
+				radiance += sun_radiance;
+			}
+		}
+
+		// Level lights: one picked in proportion to what it sends here, one shadow ray.
+		uint first, last;
+		rt_light_cell(x, first, last);
+		float total = 0.0;
+		int chosen = -1;
+		vec3 chosen_color = vec3(0.0);
+		float chosen_weight = 0.0;
+		for (uint e = first; e < last; ++e) {
+			int i = int(rt_light_grid[e]);
+			vec3 l;
+			vec3 c = light_at(i, x, l) * phase_hg(dot(view_dir, l), LIGHT_G);
+			float wl = dot(c, vec3(0.299, 0.587, 0.114));
+			if (wl <= 0.0) {
+				continue;
+			}
+			total += wl;
+			if (random2(p, 1000u + uint(k) * 64u + (e - first)).x * total < wl) {
+				chosen = i;
+				chosen_color = c;
+				chosen_weight = wl;
+			}
+		}
+		if (chosen >= 0) {
+			vec3 to_light = rt_lights[chosen].position.xyz - x;
+			float range = length(to_light) - 0.3;	// short of the lamp itself
+			if (range <= 0.05 || !blocked(x, to_light / (range + 0.3), range)) {
+				radiance += chosen_color * (total / chosen_weight);
+			}
+		}
+
+		// Dynamic lights (muzzle flashes, explosions): unshadowed, their own colour.
+		vec3 flash = vec3(0.0);
+		for (int d = 0; d < dynamic_count; ++d) {
+			RtLight l = rt_lights[dynamic_first + d];
+			vec3 to_light = l.position.xyz - x;
+			float dist = length(to_light);
+			if (dist < l.color.w) {
+				float atten = clamp((l.color.w - dist) / max(l.color.w - l.position.w, 1e-3), 0.0, 1.0);
+				flash += l.color.rgb * atten * phase_hg(dot(view_dir, to_light / max(dist, 1e-3)), LIGHT_G);
+			}
+		}
+
+		inscatter += transmittance * absorbed * (radiance * tint * strength + flash * strength);
+		transmittance *= 1.0 - absorbed;
+		if (transmittance < 0.03) {
+			break;
+		}
+	}
+
+	imageStore(result, cell, vec4(inscatter, transmittance));
+}

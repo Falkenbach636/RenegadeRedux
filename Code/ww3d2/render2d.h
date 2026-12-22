@@ -154,7 +154,14 @@ public:
 
 	// statics to access the Screen Resolution in Pixels
 	static void	Set_Screen_Resolution( const RectClass & screen );
-	static const RectClass & Get_Screen_Resolution( void )			{ return ScreenResolution; }
+	static const RectClass & Get_Screen_Resolution( void )			{ return UIScaleActive ? ScaledResolution : ScreenResolution; }
+
+	// OpenW3D: HUD scaling. While active (Begin_UI_Scale .. End_UI_Scale), the screen resolution reads
+	// as the real one divided by the scale, so code laying out 2D in pixels (the HUD) draws larger.
+	static void	Set_UI_Scale( float scale );		// 1 = original pixels, <= 0 automatic (screen height / 720)
+	static float	Get_UI_Scale( void )					{ return UIScale; }
+	static void	Begin_UI_Scale( void )				{ UIScaleActive = UIScale != 1.0f; }
+	static void	End_UI_Scale( void )					{ UIScaleActive = false; }
 
 protected:
 	Vector2										CoordinateScale;
@@ -162,8 +169,8 @@ protected:
 	Vector2										BiasedCoordinateOffset;
 	TextureClass *								Texture;
 	ShaderClass									Shader;
-	DynamicVectorClass<unsigned short>	Indices;
-	unsigned short								PreAllocatedIndices[60];
+	DynamicVectorClass<unsigned int>	Indices;
+	unsigned int								PreAllocatedIndices[60];
 	DynamicVectorClass<Vector2>				Vertices;
 	Vector2										PreAllocatedVertices[60];
 	DynamicVectorClass<Vector2>				UVCoordinates;
@@ -174,6 +181,9 @@ protected:
 	float											ZValue;
 
 	static RectClass							ScreenResolution;
+	static RectClass							ScaledResolution;
+	static float								UIScale;
+	static bool									UIScaleActive;
 
 	Vector2 Convert_Vert( const Vector2 & v );
 	void	  Convert_Vert( Vector2 & vert_out, const Vector2 & vert_in );

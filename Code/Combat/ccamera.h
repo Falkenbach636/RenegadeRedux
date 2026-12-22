@@ -65,6 +65,12 @@ public:
 
 	// Get all the profiles loaded
 	static	void	Init( void );
+	// OpenW3D: field of view (degrees, horizontal at 4:3; 0 = the original: 4:3 stretched to the
+	// screen). Set: the view keeps the 4:3 vertical extent and widens to the screen's aspect (Hor+),
+	// zoom profiles scale along.
+	static	void	Set_Field_Of_View( float degrees )	{ FieldOfViewDegrees = degrees; }
+	static	float	Get_Field_Of_View( void )				{ return FieldOfViewDegrees; }
+	void			Apply_Field_Of_View( float profile_fov );
 	static	void	Shutdown( void );
 
 	// Save and Load
@@ -122,6 +128,14 @@ public:
 	// Snap Shot Mode
 	void				Set_Snap_Shot_Mode( bool mode )		{ SnapShotMode = mode ? SNAPSHOT_ON : SNAPSHOT_OFF; }
 	bool				Is_Snap_Shot_Mode( void )				{ return SnapShotMode == SNAPSHOT_ON; }
+
+	// Capture override: while enabled, Update() pins the camera to the given transform and
+	// ignores input, profiles and the star. Used by the render capture harness.
+	void				Set_Capture_Override( const Matrix3D & tm )	{ CaptureTransform = tm; HasCaptureOverride = true; }
+	void				Clear_Capture_Override( void )					{ HasCaptureOverride = false; }
+	bool				Has_Capture_Override( void ) const				{ return HasCaptureOverride; }
+
+	static	float	FieldOfViewDegrees;
 
 protected:
 
@@ -181,6 +195,9 @@ protected:
 		SNAPSHOT_PROGRESS,
 	};
 	int						SnapShotMode;
+
+	Matrix3D					CaptureTransform;
+	bool						HasCaptureOverride;
 
 	/*
 	**

@@ -1,3 +1,5 @@
+# Direct3D 9 headers only: the renderer is Vulkan, but the engine keeps D3D9's enums and plain structs as its
+# vocabulary for formats and render states. No d3d9 or d3dx9 library is linked.
 if(WIN32)
     if(NOT MINGW)
         FetchContent_Declare(
@@ -7,14 +9,9 @@ if(WIN32)
         )
 
         FetchContent_MakeAvailable(dx9)
-        if(MSVC)
-            # The prebuilt legacy DxErr.lib still imports _vsnprintf, which
-            # moved to this compatibility library with the Universal CRT.
-            target_link_libraries(d3d9lib INTERFACE legacy_stdio_definitions)
-        endif()
+        set_property(TARGET d3d9lib PROPERTY INTERFACE_LINK_LIBRARIES dinput8 dxguid)	# DirectInput
     else()
         add_library(d3d9lib INTERFACE)
-        target_link_libraries(d3d9lib INTERFACE d3d9 d3dx9)
     endif()
 elseif(LINUX)
     find_package(PkgConfig REQUIRED)

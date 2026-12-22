@@ -42,6 +42,11 @@
 #include "wwprofile.h"
 #include "scriptman.h"
 #include "pscene.h"
+#include "lightphys.h"
+#include "light.h"
+#include "lightenvironment.h"
+#include "rhi/rhi.h"
+#include <vector>
 #include "damage.h"
 #include "ww3d.h"
 #include "assets.h"
@@ -73,7 +78,11 @@
 #include <stdio.h>
 #include "SoundEnvironment.h"
 #include "weaponview.h"
+#include "vehicledazzle.h"
+#include "dx8renderer.h"
+#include "rinfo.h"
 #include "hud.h"
+#include "dx8wrapper.h"
 #include "mapmgr.h"
 #include "gametype.h"
 #include "staticnetworkobject.h"
@@ -97,6 +106,16 @@
 #include "stylemgr.h"
 #include "translatedb.h"
 #include "string_ids.h"
+#include "transientlights.h"
+#include "skyweather.h"
+#include "blasteffects.h"
+#include "debrismgr.h"
+#include "WWAudio.h"
+#include "physcoltest.h"
+#include "lineseg.h"
+#include "castres.h"
+#include "wwmath.h"
+#include <stdlib.h>
 
 
 const int DEFAULT_MAX_SHADOWS = 4;
@@ -216,6 +235,10 @@ void	CombatManager::Shutdown( void )
 		GameScene->Release_Ref();
 		GameScene = nullptr;
 	}
+
+	// The scene handed its live beams back to the recycler: free them before the static list node pool is gone
+	// (crash at exit).
+	BulletManager::Free_Beams();
 
 	//
 	// Reset the audio library
@@ -527,6 +550,11 @@ void	CombatManager::Post_Load_Level( void )
 
 void	CombatManager::Unload_Level( void )
 {
+	TransientLights::Reset();
+	DebrisManager::Reset();
+	if (DX8Wrapper::_Get_D3D_Device8() != nullptr) {
+		DX8Wrapper::_Get_D3D_Device8()->LevelChanged();
+	}
 	// Display please wait screen.....
 	Render2DSentenceClass backdropText;
 	backdropText.Set_Texture_Size_Hint( 256 );
@@ -660,6 +688,118 @@ void 	CombatManager::Handle_Input()
 
 
 /*
+** Update_Audio_Environment
+**
+** Classifies the listener's surroundings with a few static-geometry ray casts
+** (about 4 times per second) and feeds the result to the OpenAL reverb.
+** Does nothing unless reverb is enabled.
+*/
+static void Update_Audio_Environment()
+{
+	if ( !WWAudioClass::Is_Reverb_Enabled() ) {
+		return;
+	}
+
+	static float		_timer = 0.0f;
+	static int			_pending = -1;			// last raw classification
+	static int			_pending_count = 0;
+	static int			_debug = -1;
+
+	_timer += TimeManager::Get_Frame_Seconds();
+	if ( _timer < 0.25f ) {
+		return;
+	}
+	_timer = 0.0f;
+
+	if ( COMBAT_CAMERA == nullptr || COMBAT_SCENE == nullptr ) {
+		return;
+	}
+
+	if ( _debug < 0 ) {
+		const char * env = getenv( "OPENW3D_REVERB_DEBUG" );
+		_debug = ( env != nullptr && env[0] == '1' ) ? 1 : 0;
+	}
+
+	const Vector3 p = COMBAT_CAMERA->Get_Transform().Get_Translation();
+
+	// Upward ray: is there a roof?
+	const float CEILING_RANGE = 40.0f;
+	float ceiling = 0.0f;
+	bool interior_mesh = false;
+	{
+		CastResultStruct res;
+		LineSegClass ray( p, p + Vector3( 0.0f, 0.0f, CEILING_RANGE ) );
+		PhysRayCollisionTestClass test( ray, &res, TERRAIN_ONLY_COLLISION_GROUP, COLLISION_TYPE_PROJECTILE );
+		test.CheckDynamicObjs = false;
+		COMBAT_SCENE->Cast_Ray( test );
+		if ( res.Fraction >= 1.0f ) {
+			ceiling = -1.0f;	// open sky
+		} else {
+			ceiling = res.Fraction * CEILING_RANGE;
+			PhysClass * hit = test.CollidedPhysObj;
+			if ( hit != nullptr && hit->As_StaticPhysClass() != nullptr && hit->Peek_Model() != nullptr ) {
+				const char * name = hit->Peek_Model()->Get_Name();
+				interior_mesh = ( name != nullptr ) && BuildingGameObj::Is_Interior_Mesh_Name( name );
+			}
+		}
+	}
+
+	WWAudioClass::REVERB_ENVIRONMENT env = WWAudioClass::REVERB_ENV_OUTDOOR;
+	if ( ceiling >= 0.0f ) {
+		// Covered: probe 8 horizontal directions (index i and i+4 are opposite).
+		const float WALL_RANGE = 30.0f;
+		float dist[8];
+		float sum = 0.0f;
+		for ( int i = 0; i < 8; i++ ) {
+			const float a = (float)i * ( 2.0f * WWMATH_PI / 8.0f );
+			CastResultStruct res;
+			LineSegClass ray( p, p + Vector3( WWMath::Cos( a ) * WALL_RANGE, WWMath::Sin( a ) * WALL_RANGE, 0.0f ) );
+			PhysRayCollisionTestClass test( ray, &res, TERRAIN_ONLY_COLLISION_GROUP, COLLISION_TYPE_PROJECTILE );
+			test.CheckDynamicObjs = false;
+			COMBAT_SCENE->Cast_Ray( test );
+			dist[i] = res.Fraction * WALL_RANGE;
+			sum += dist[i];
+		}
+		const float mean = sum / 8.0f;
+
+		bool tunnel = false;
+		for ( int i = 0; i < 4 && !tunnel; i++ ) {
+			const int side_a = ( i + 2 ) & 7;
+			const int side_b = ( i + 6 ) & 7;
+			if ( dist[i] > 15.0f && dist[i + 4] > 15.0f && dist[side_a] < 4.0f && dist[side_b] < 4.0f ) {
+				tunnel = true;
+			}
+		}
+
+		if ( ceiling < 4.5f && mean < 5.0f && !interior_mesh ) {
+			env = WWAudioClass::REVERB_ENV_OUTDOOR;		// a shed or a hut: wooden walls close by don't echo
+		} else if ( ceiling < 6.0f && mean < 8.0f ) {
+			env = WWAudioClass::REVERB_ENV_INDOOR_SMALL;
+		} else if ( tunnel ) {
+			env = WWAudioClass::REVERB_ENV_TUNNEL;
+		} else {
+			env = WWAudioClass::REVERB_ENV_INDOOR_LARGE;
+		}
+	}
+
+	// Hysteresis: require two consecutive agreeing samples before switching.
+	if ( (int)env == _pending ) {
+		_pending_count++;
+	} else {
+		_pending = (int)env;
+		_pending_count = 1;
+	}
+	if ( _pending_count >= 2 && env != WWAudioClass::Get_Reverb_Environment() ) {
+		WWAudioClass::Set_Reverb_Environment( env );
+		if ( _debug == 1 ) {
+			static const char * const _names[] = { "OUTDOOR", "INDOOR_SMALL", "INDOOR_LARGE", "TUNNEL" };
+			WWRELEASE_SAY(( "Reverb environment -> %s (ceiling %.1f m%s)\n",
+				( (int)env < 4 ) ? _names[env] : "?", ceiling, interior_mesh ? ", interior mesh" : "" ));
+		}
+	}
+}
+
+/*
 **
 */
 void 	CombatManager::Think()
@@ -743,6 +883,11 @@ void 	CombatManager::Think()
 {  WWPROFILE( "Weather" );
 
 	WeatherMgrClass::Update (COMBAT_SCENE, MainCamera);
+	SkyWeather::Update (COMBAT_SCENE, MainCamera);
+}
+
+{	WWPROFILE( "Audio Environment" );
+	Update_Audio_Environment();
 }
 
 	HUDClass::Think();
@@ -769,6 +914,9 @@ void CombatManager::Render()
 
 		DazzleRenderObjClass::Install_Dazzle_Visibility_Handler(&_TheCombatDazzleHandler);
 
+		// World pass (rendered at the render resolution by upscaling backends); the HUD follows natively.
+		DX8Wrapper::Set_Render_Phase(RhiRenderPhase::WORLD);
+
 		{
 			WWPROFILE( "Combat Render BG" );
 
@@ -777,7 +925,63 @@ void CombatManager::Render()
 
 		{
 			WWPROFILE( "Combat Render FG" );
+			// The main camera of the world pass, for motion vectors and ray tracing. Taken before the
+			// scene renders: the first-person weapon is drawn with its own camera inside it.
+			MainCamera->Apply();
+			DX8Wrapper::Set_World_Camera_From_Current();
+			{
+				// The sun light's vector is the direction its light travels; shadows need the way to the sun.
+				Vector3 sun;
+				COMBAT_SCENE->Get_Sun_Light_Vector(&sun);
+				sun = -sun;
+				const bool has_sun = COMBAT_SCENE->Is_Sun_Light_Enabled() && sun.Length2() > 1e-6f;
+				if (has_sun) {
+					sun.Normalize();
+				}
+				DX8Wrapper::Set_Sun_Light(has_sun ? &sun : nullptr);
+				LightClass *sun_light = COMBAT_SCENE->Get_Sun_Light();
+				Vector3 sun_color;
+				sun_light->Get_Diffuse(&sun_color);
+				sun_light->Release_Ref();
+				DX8Wrapper::Set_Sun_Color(sun_color);
+			}
+			{
+				// The level's static point and spot lights that are on (buildings switch theirs with power).
+				static std::vector<RhiLightSource> lights;
+				lights.clear();
+				RefPhysListIterator it = COMBAT_SCENE->Get_Static_Light_Iterator();
+				for (it.First(); !it.Is_Done(); it.Next()) {
+					LightPhysClass *light = it.Peek_Obj()->As_LightPhysClass();
+					if (light == nullptr || light->Is_Disabled() || light->Peek_Model() == nullptr ||
+						light->Peek_Model()->Class_ID() != RenderObjClass::CLASSID_LIGHT) {
+						continue;
+					}
+					RhiLightSource source;
+					if (LightEnvironmentClass::Describe_Light(*static_cast<LightClass *>(light->Peek_Model()), source)) {
+						lights.push_back(source);
+					}
+				}
+				DX8Wrapper::Set_Scene_Lights(unsigned(lights.size()), lights.empty() ? nullptr : lights.data());
+			}
+			TransientLights::Submit();	// muzzle flashes and explosions
+			BlastEffects::Submit();
+			VehicleDazzleClass::Set_Lamp_Brightness( 0.22f + 0.78f * TransientLights::Get_Headlight_Need() );
+			DX8MeshRendererClass::Set_View_Model( WeaponViewClass::Peek_Model() );
 			WW3D::Render(COMBAT_SCENE, MainCamera);
+			DX8MeshRendererClass::Set_View_Model( nullptr );
+
+			// The player's own body is hidden in first person: ray traced effects still get it, for its shadow.
+			SoldierGameObj * star = COMBAT_STAR;
+			if ( DX8Wrapper::Has_Ray_Traced_Shadows() && star != nullptr && star->Peek_Model() != nullptr && star->Get_Vehicle() == nullptr &&
+				 star->Peek_Model()->Is_Hidden() && !star->Is_Stealthed() &&
+				 ( CombatMode == COMBAT_MODE_FIRST_PERSON || CombatMode == COMBAT_MODE_SNIPING ) ) {
+				RenderInfoClass rinfo( *MainCamera );
+				star->Peek_Model()->Set_Hidden( false );
+				DX8Wrapper::Set_Trace_Mode( RhiTraceMode::SHADOW_ONLY );
+				WW3D::Render( *star->Peek_Model(), rinfo );
+				DX8Wrapper::Set_Trace_Mode( RhiTraceMode::NORMAL );
+				star->Peek_Model()->Set_Hidden( true );
+			}
 		}
 
 		{
@@ -789,6 +993,8 @@ void CombatManager::Render()
 		}
 
 		DazzleRenderObjClass::Install_Dazzle_Visibility_Handler(nullptr);
+
+		DX8Wrapper::Set_Render_Phase(RhiRenderPhase::DEFAULT);
 
 		HUDClass::Render();
 

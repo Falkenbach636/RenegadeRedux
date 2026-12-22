@@ -77,6 +77,8 @@ int							cPlayerManager::XPos							= 0;
 int							cPlayerManager::YPos							= 0;
 Notifier<PlayerMgrEvent> cPlayerManager::mNotifier;
 
+static bool renderer_screen_size_changed = false;	// OpenW3D: forces a rebuild after a resolution change
+
 //------------------------------------------------------------------------------------
 void cPlayerManager::Onetime_Init(void)
 {
@@ -110,6 +112,17 @@ void cPlayerManager::Onetime_Shutdown(void)
 		WWASSERT(PFont != nullptr);
 		PFont->Release_Ref();
 		PFont = nullptr;
+	}
+}
+
+//------------------------------------------------------------------------------------
+// OpenW3D: after a live resolution change, refresh the screen mapping and force the
+// cached player list to be rebuilt.
+void cPlayerManager::Update_Screen_Size(void)
+{
+	if (PTextRenderer != nullptr) {
+		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		renderer_screen_size_changed = true;
 	}
 }
 
@@ -1289,6 +1302,10 @@ void cPlayerManager::Render_Player_List(void)
 
 	if (renderer_displayed_player_count!=displayed_player_count) {
 		renderer_displayed_player_count=displayed_player_count;
+		changed=true;
+	}
+	if (renderer_screen_size_changed) {	// OpenW3D
+		renderer_screen_size_changed=false;
 		changed=true;
 	}
 

@@ -93,6 +93,39 @@ public:
 };
 
 
+bool DecalMeshClass::LitDecals = false;
+
+// Lit decals: the parent mesh's lighting at a point of one of its triangles (barycentric blend of the
+// vertex colours), opaque.
+static unsigned Decal_Vertex_Light(const unsigned * colors,const TriIndex & tri,const Vector3 * verts,const Vector3 & p)
+{
+	if (colors == nullptr) {
+		return 0xFFFFFFFF;
+	}
+	const Vector3 & a = verts[tri[0]];
+	Vector3 e0 = verts[tri[1]] - a;
+	Vector3 e1 = verts[tri[2]] - a;
+	Vector3 d = p - a;
+	float d00 = Vector3::Dot_Product(e0,e0);
+	float d01 = Vector3::Dot_Product(e0,e1);
+	float d11 = Vector3::Dot_Product(e1,e1);
+	float d20 = Vector3::Dot_Product(d,e0);
+	float d21 = Vector3::Dot_Product(d,e1);
+	float denom = d00 * d11 - d01 * d01;
+	float v = 0.0f, w = 0.0f;
+	if (fabsf(denom) > 1e-12f) {
+		v = WWMath::Clamp((d11 * d20 - d01 * d21) / denom,0.0f,1.0f);
+		w = WWMath::Clamp((d00 * d21 - d01 * d20) / denom,0.0f,1.0f - v);
+	}
+	float u = 1.0f - v - w;
+	unsigned result = 0xFF000000;
+	for (int shift = 0; shift <= 16; shift += 8) {
+		float c = u * float((colors[tri[0]] >> shift) & 0xFF) + v * float((colors[tri[1]] >> shift) & 0xFF) + w * float((colors[tri[2]] >> shift) & 0xFF);
+		result |= unsigned(WWMath::Clamp(c + 0.5f,0.0f,255.0f)) << shift;
+	}
+	return result;
+}
+
 void DecalPolyClass::Reset(void)
 {
 	Verts.Delete_All(false);
@@ -303,7 +336,7 @@ void RigidDecalMeshClass::Render(void)
 	/*
 	** Copy the vertices into the dynamic vb
 	*/
-	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned short>(Verts.Count()));
+	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned int>(Verts.Count()));
 	{
 		DynamicVBAccessClass::WriteLockClass lock(&dynamic_vb);
 		VertexFormatXYZNDUV2 * vertex = lock.Get_Formatted_Vertex_Array();
@@ -318,7 +351,7 @@ void RigidDecalMeshClass::Render(void)
 			vertex->ny = VertNorms[i].Y;
 			vertex->nz = VertNorms[i].Z;
 
-			vertex->diffuse = 0xFFFFFFFF;
+			vertex->diffuse = VertColors[i];
 
 			vertex->u1 = TexCoords[i].X;
 			vertex->v1 = TexCoords[i].Y;
@@ -333,15 +366,15 @@ void RigidDecalMeshClass::Render(void)
 	/*
 	** Copy the indices into the dynamic ib
 	*/
-	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(Polys.Count() * 3));
+	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(Polys.Count() * 3));
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-		unsigned short * indices = lock.Get_Index_Array();
+		unsigned int * indices = lock.Get_Index_Array();
 		for (int i=0; i < Polys.Count(); i++)
 		{
-			indices[i*3 + 0] = (unsigned short)Polys[i].I;
-			indices[i*3 + 1] = (unsigned short)Polys[i].J;
-			indices[i*3 + 2] = (unsigned short)Polys[i].K;
+			indices[i*3 + 0] = (unsigned int)Polys[i].I;
+			indices[i*3 + 1] = (unsigned int)Polys[i].J;
+			indices[i*3 + 2] = (unsigned int)Polys[i].K;
 		}
 	}
 
@@ -356,8 +389,8 @@ void RigidDecalMeshClass::Render(void)
 
 		DX8Wrapper::Set_Index_Buffer(dynamic_ib,0);
 		DX8Wrapper::Set_Vertex_Buffer(dynamic_vb);
-		DX8Wrapper::Draw_Triangles(	static_cast<unsigned short>(3*cur_poly_index),
-												static_cast<unsigned short>(next_poly_index - cur_poly_index), // poly count
+		DX8Wrapper::Draw_Triangles(	static_cast<unsigned int>(3*cur_poly_index),
+												static_cast<unsigned int>(next_poly_index - cur_poly_index), // poly count
 												Polys[cur_poly_index].I,
 												1 + Polys[next_poly_index-1].K - Polys[cur_poly_index].I);
 		cur_poly_index = next_poly_index;
@@ -442,9 +475,9 @@ bool RigidDecalMeshClass::Create_Decal
 
 	DecalStruct newdecal;
 	newdecal.DecalID = generator->Get_Decal_ID();
-	newdecal.FaceStartIndex = uint16(Polys.Count());		// start faces at the end of the current array
+	newdecal.FaceStartIndex = uint32(Polys.Count());		// start faces at the end of the current array
 	newdecal.FaceCount = 0;								// init facecount to zero
-	newdecal.VertexStartIndex = uint16(Verts.Count());	// start vertices at the end of the current array
+	newdecal.VertexStartIndex = uint32(Verts.Count());	// start vertices at the end of the current array
 	newdecal.VertexCount = 0;							// init vertcount to zero
 
 	/*
@@ -454,6 +487,14 @@ bool RigidDecalMeshClass::Create_Decal
 	const TriIndex * src_polys		= model->Get_Polygon_Array();
 	const Vector3 * src_verts		= model->Get_Vertex_Array();
 	const Vector3 * src_vnorms		= model->Get_Vertex_Normal_Array();
+	// Lit decals: the baked lighting (illumination array, else the diffuse colour array) of pass 0.
+	const unsigned * src_light		= nullptr;
+	if (LitDecals && model->Get_Pass_Count() > 0) {
+		src_light = model->Get_DIG_Array(0);
+		if (src_light == nullptr) {
+			src_light = model->Get_DCG_Array(0);
+		}
+	}
 
 	/*
 	** Grab a pointer to the material settings
@@ -538,9 +579,9 @@ bool RigidDecalMeshClass::Create_Decal
 					*/
 					added_polys = true;
 					Polys.Add(TriIndex(
-						static_cast<unsigned short>(first_vert),
-						static_cast<unsigned short>(first_vert + j),
-						static_cast<unsigned short>(first_vert + j + 1)));
+						static_cast<unsigned int>(first_vert),
+						static_cast<unsigned int>(first_vert + j),
+						static_cast<unsigned int>(first_vert + j + 1)));
 					Shaders.Add(material->Peek_Shader());
 					Textures.Add(material->Get_Texture());					// Get_Texture gives us a reference...
 				}
@@ -551,6 +592,7 @@ bool RigidDecalMeshClass::Create_Decal
 				for (j=0; j<_DecalPoly0.Verts.Count(); j++) {
 
 					Verts.Add(_DecalPoly0.Verts[j]);
+					VertColors.Add(Decal_Vertex_Light(src_light,poly,src_verts,_DecalPoly0.Verts[j] - zbias_offset));
 					_DecalPoly0.VertNorms[j].Normalize();
 					VertNorms.Add(_DecalPoly0.VertNorms[j]);
 					VertexMaterials.Add(material->Get_Material());	// Get_Material gives us a ref.
@@ -567,8 +609,8 @@ bool RigidDecalMeshClass::Create_Decal
 	}
 
 	if (added_polys) {
-		newdecal.FaceCount = uint16(Polys.Count() - newdecal.FaceStartIndex);
-		newdecal.VertexCount = uint16(Verts.Count() - newdecal.VertexStartIndex);
+		newdecal.FaceCount = uint32(Polys.Count() - newdecal.FaceStartIndex);
+		newdecal.VertexCount = uint32(Verts.Count() - newdecal.VertexStartIndex);
 		Decals.Add(newdecal);
 
 		/*
@@ -639,6 +681,7 @@ bool RigidDecalMeshClass::Delete_Decal(uint32 id)
 	Polys.Delete_Range(decal->FaceStartIndex,decal->FaceCount);
 	Verts.Delete_Range(decal->VertexStartIndex,decal->VertexCount);
 	VertNorms.Delete_Range(decal->VertexStartIndex,decal->VertexCount);
+	VertColors.Delete_Range(decal->VertexStartIndex,decal->VertexCount);
 	TexCoords.Delete_Range(decal->VertexStartIndex,decal->VertexCount);
 
 	/*
@@ -798,7 +841,7 @@ void SkinDecalMeshClass::Render(void)
 	/*
 	** Copy the vertices into the dynamic vb
 	*/
-	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned short>(ParentVertexIndices.Count()));
+	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,static_cast<unsigned int>(ParentVertexIndices.Count()));
 	{
 		DynamicVBAccessClass::WriteLockClass lock(&dynamic_vb);
 		VertexFormatXYZNDUV2 * vertex = lock.Get_Formatted_Vertex_Array();
@@ -832,15 +875,15 @@ void SkinDecalMeshClass::Render(void)
 	/*
 	** Copy the indices into the dynamic ib
 	*/
-	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned short>(Polys.Count() * 3));
+	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,static_cast<unsigned int>(Polys.Count() * 3));
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-		unsigned short * indices = lock.Get_Index_Array();
+		unsigned int * indices = lock.Get_Index_Array();
 		for (int i=0; i < Polys.Count(); i++)
 		{
-			indices[i*3 + 0] = (unsigned short)Polys[i].I;
-			indices[i*3 + 1] = (unsigned short)Polys[i].J;
-			indices[i*3 + 2] = (unsigned short)Polys[i].K;
+			indices[i*3 + 0] = (unsigned int)Polys[i].I;
+			indices[i*3 + 1] = (unsigned int)Polys[i].J;
+			indices[i*3 + 2] = (unsigned int)Polys[i].K;
 		}
 	}
 
@@ -855,8 +898,8 @@ void SkinDecalMeshClass::Render(void)
 
 		DX8Wrapper::Set_Index_Buffer(dynamic_ib,0);
 		DX8Wrapper::Set_Vertex_Buffer(dynamic_vb);
-		DX8Wrapper::Draw_Triangles(static_cast<unsigned short>(3*cur_poly_index),
-											static_cast<unsigned short>(next_poly_index - cur_poly_index), // poly count
+		DX8Wrapper::Draw_Triangles(static_cast<unsigned int>(3*cur_poly_index),
+											static_cast<unsigned int>(next_poly_index - cur_poly_index), // poly count
 											Polys[cur_poly_index].I,
 											1 + Polys[next_poly_index-1].K - Polys[cur_poly_index].I);
 
@@ -930,9 +973,9 @@ bool SkinDecalMeshClass::Create_Decal(DecalGeneratorClass * generator,
 
 	DecalStruct newdecal;
 	newdecal.DecalID = generator->Get_Decal_ID();
-	newdecal.FaceStartIndex = uint16(Polys.Count());						// start faces at the end of the current array
+	newdecal.FaceStartIndex = uint32(Polys.Count());						// start faces at the end of the current array
 	newdecal.FaceCount = 0;												// init facecount to zero
-	newdecal.VertexStartIndex = uint16(ParentVertexIndices.Count());	// start vertices at the end of the current array
+	newdecal.VertexStartIndex = uint32(ParentVertexIndices.Count());	// start vertices at the end of the current array
 	newdecal.VertexCount = 0;											// init vertcount to zero
 
 	/*
@@ -960,9 +1003,9 @@ bool SkinDecalMeshClass::Create_Decal(DecalGeneratorClass * generator,
 	for (i = 0; i < apt.Count(); i++) {
 		int offset = first_vert + i * 3;
 		Polys.Add(TriIndex(
-			static_cast<unsigned short>(offset),
-			static_cast<unsigned short>(offset + 1),
-			static_cast<unsigned short>(offset + 2)), face_size_hint);
+			static_cast<unsigned int>(offset),
+			static_cast<unsigned int>(offset + 1),
+			static_cast<unsigned int>(offset + 2)), face_size_hint);
 
 		Shaders.Add(material->Peek_Shader(), face_size_hint);
 		Textures.Add(material->Get_Texture(), face_size_hint);		// Get_Texture gives us a reference...
@@ -994,8 +1037,8 @@ bool SkinDecalMeshClass::Create_Decal(DecalGeneratorClass * generator,
 		}
 	}
 
-	newdecal.FaceCount = uint16(Polys.Count() - newdecal.FaceStartIndex);
-	newdecal.VertexCount = uint16(ParentVertexIndices.Count() - newdecal.VertexStartIndex);
+	newdecal.FaceCount = uint32(Polys.Count() - newdecal.FaceStartIndex);
+	newdecal.VertexCount = uint32(ParentVertexIndices.Count() - newdecal.VertexStartIndex);
 	Decals.Add(newdecal);
 
 	material->Release_Ref();

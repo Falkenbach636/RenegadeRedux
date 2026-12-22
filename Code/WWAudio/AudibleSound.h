@@ -375,6 +375,7 @@ class AudibleSoundClass : public SoundSceneObjClass
 		// Offset and length information (in milliseconds)
 		unsigned int			m_Length;
 		unsigned int			m_CurrentPosition;
+		bool					m_PausedWithHandle = false;	// had a play handle (was audible) when paused
 		float						m_StartOffset;
 		float						m_PitchFactor;
 

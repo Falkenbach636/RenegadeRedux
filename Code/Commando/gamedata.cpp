@@ -108,6 +108,7 @@ static WideStringClass renderer_dedicated_server_label;
 static WideStringClass renderer_gameplay_label;
 static unsigned renderer_dedicated_server_color;
 static unsigned renderer_gameplay_color;
+static bool renderer_screen_size_changed = false;	// OpenW3D: forces a rebuild after a resolution change
 
 //
 // Class statics
@@ -146,6 +147,19 @@ void cGameData::Onetime_Shutdown(void)
 		WWASSERT(PTextRenderer != nullptr);
 		delete PTextRenderer;
 		PTextRenderer = nullptr;
+	}
+}
+
+//------------------------------------------------------------------------------------
+// OpenW3D: after a live resolution change, re-apply the screen-size dependent font and
+// clipping rectangle, and force the cached bottom text to be rebuilt.
+void cGameData::Update_Screen_Size(void)
+{
+	if (PTextRenderer != nullptr) {
+		StyleMgrClass::Assign_Font(PTextRenderer, StyleMgrClass::FONT_INGAME_TXT);
+		PTextRenderer->Set_Mono_Spaced(true);
+		PTextRenderer->Set_Clipping_Rect(Render2DClass::Get_Screen_Resolution());
+		renderer_screen_size_changed = true;
 	}
 }
 
@@ -1011,10 +1025,15 @@ void cGameData::Load_From_Server_Config(const char * config_file)
 
 	if (p_ini == nullptr) {
       full_filename.Format("data/%s", config_file);
-      FILE * file = fopen(full_filename, "w");
-	   fclose(file);
+      FILE * file = fopen(full_filename, "a");		// "a": never empties a file another instance just wrote
+		if (file != nullptr) {
+			fclose(file);
+		}
 
 		p_ini = Get_INI(config_file);
+		if (p_ini == nullptr) {
+			p_ini = new INIClass;		// can't be read or created: keep the defaults
+		}
    }
 	WWASSERT(p_ini != nullptr);
 
@@ -1152,8 +1171,9 @@ void cGameData::Save_To_Server_Config(const char * config_file)
    WWASSERT(cMiscUtil::Is_String_Different(config_file, ""));
 
    INIClass * p_ini = Get_INI(config_file);
-   WWASSERT(p_ini != nullptr);
-
+	if (p_ini == nullptr) {
+		return;
+	}
 
 	//
 	// We can't overwrite entries, so clear them out first.
@@ -1825,6 +1845,10 @@ void cGameData::Show_Game_Settings_Limits(void)
 	}
 	if (color!=renderer_gameplay_color) {
 		renderer_gameplay_color=color;
+		changed=true;
+	}
+	if (renderer_screen_size_changed) {	// OpenW3D
+		renderer_screen_size_changed=false;
 		changed=true;
 	}
 

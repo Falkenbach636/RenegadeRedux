@@ -74,7 +74,7 @@ RenderCapabilityInfo QueryRenderCapabilities(const VideoSettings &settings)
     (void)settings;
     return caps;
 #else
-    IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    RhiInterface *d3d = Rhi_Create_Interface();
     if (!d3d) {
         return caps;
     }

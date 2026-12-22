@@ -119,6 +119,7 @@
 
 #include "umbrasupport.h"
 #include <algorithm>
+#include <cstdlib>
 
 
 #define STATISTICS_FRAMES  20					// number of frames to average statistics across
@@ -129,6 +130,8 @@
 */
 bool						PhysicsSceneClass::AllowCollisionFlags[NUM_COLLISION_FLAGS];
 PhysicsSceneClass *	PhysicsSceneClass::TheScene = nullptr;
+float						PhysicsSceneClass::DrawDistanceScale = 1.0f;
+bool						PhysicsSceneClass::MaxLODDetail = false;
 
 /*
 ** Constants
@@ -1215,7 +1218,10 @@ void PhysicsSceneClass::Optimize_LODs
 		it.Peek_Obj()->Peek_Model()->Prepare_LOD(camera);
 		it.Peek_Obj()->Set_Last_Visible_Frame(CurrentFrameNumber);
 	}
-	PredictiveLODOptimizerClass::Optimize_LODs(float(DynamicPolyBudget));
+	// Draw distance: scale^2 more budget for the larger visible area; max detail = no budget limit.
+	const bool max_lod = Get_Max_LOD_Detail();
+	const float budget_scale = Get_Draw_Distance_Scale() * Get_Draw_Distance_Scale();
+	PredictiveLODOptimizerClass::Optimize_LODs(max_lod ? 1.0e9f : float(DynamicPolyBudget) * budget_scale);
 
 	// process the static objects
 	PredictiveLODOptimizerClass::Clear();
@@ -1227,7 +1233,7 @@ void PhysicsSceneClass::Optimize_LODs
 		it.Peek_Obj()->Peek_Model()->Prepare_LOD(camera);
 		it.Peek_Obj()->Set_Last_Visible_Frame(CurrentFrameNumber);
 	}
-	PredictiveLODOptimizerClass::Optimize_LODs(float(StaticPolyBudget));
+	PredictiveLODOptimizerClass::Optimize_LODs(max_lod ? 1.0e9f : float(StaticPolyBudget) * budget_scale);
 }
 
 
@@ -1839,6 +1845,35 @@ void PhysicsSceneClass::Get_Polygon_Budgets(int * static_count,int * dynamic_cou
 {
 	*static_count = StaticPolyBudget;
 	*dynamic_count = DynamicPolyBudget;
+}
+
+
+/***********************************************************************************************
+ * PhysicsSceneClass::Set_Draw_Distance_Scale -- draw distance multiplier (1 = original)       *
+ *                                                                                             *
+ * Scales the far clip plane, the fog range and the LOD budgets. OPENW3D_DRAW_DISTANCE wins.   *
+ *=============================================================================================*/
+void PhysicsSceneClass::Set_Draw_Distance_Scale(float scale)
+{
+	DrawDistanceScale = WWMath::Clamp(scale,1.0f,3.0f);
+}
+
+float PhysicsSceneClass::Get_Draw_Distance_Scale(void)
+{
+	static const char * env = getenv("OPENW3D_DRAW_DISTANCE");
+	static const float env_scale = (env != nullptr) ? WWMath::Clamp(float(atof(env)),1.0f,3.0f) : 0.0f;
+	return (env != nullptr) ? env_scale : DrawDistanceScale;
+}
+
+void PhysicsSceneClass::Set_Max_LOD_Detail(bool onoff)
+{
+	MaxLODDetail = onoff;
+}
+
+bool PhysicsSceneClass::Get_Max_LOD_Detail(void)
+{
+	static const char * env = getenv("OPENW3D_MAX_LOD");
+	return (env != nullptr) ? (atoi(env) != 0) : MaxLODDetail;
 }
 
 

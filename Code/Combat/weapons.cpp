@@ -74,6 +74,7 @@
 #include "diaglog.h"
 #include "playerdata.h"
 #include "cheatmgr.h"
+#include "transientlights.h"
 #include <algorithm>
 
 
@@ -1017,6 +1018,11 @@ void	WeaponClass::Do_Firing_Effects( void )
 	WWPROFILENAMED( "Firing Effects", top );
 
 	Matrix3D	muzzle = Get_Muzzle();
+
+	// Light of the flash (dynamic lights, ray traced renderers): weapons that show a muzzle flash.
+	if ( Definition->MuzzleFlashPhysDefID != 0 ) {
+		TransientLights::Add_Muzzle_Flash( muzzle.Get_Translation(), Definition->Get_Name() );
+	}
 
 	// Don't do these two if fired by the star in First Person Mode
 	if ( (Get_Owner() != COMBAT_STAR) || !CombatManager::Is_First_Person() ) {

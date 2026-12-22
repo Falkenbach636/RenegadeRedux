@@ -134,6 +134,7 @@ ScreenCursorClass::Render (void)
 	//	Render the mouse cursor
 	//
 	Renderer.Reset ();
+	Renderer.Set_Coordinate_Range (screen_rect);	// OpenW3D: follow a live resolution change
 	Renderer.Add_Quad (rect, RectClass (0, 0, 1, 1));
 	Renderer.Render ();
 	return ;

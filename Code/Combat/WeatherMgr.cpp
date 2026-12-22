@@ -36,6 +36,7 @@
 
 // Includes.
 #include "WeatherMgr.h"
+#include "skyweather.h"
 #include "apppackettypes.h"
 #include "assetmgr.h"
 #include "AudibleSound.h"
@@ -300,10 +301,10 @@ WeatherSystemClass::WeatherSystemClass	(PhysicsSceneClass *scene,
 	#endif
 	{
 		SortingIndexBufferClass::WriteLockClass lock (IndexBuffer);
-		unsigned short *indices = lock.Get_Index_Array();
+		unsigned int *indices = lock.Get_Index_Array();
 
 		for (unsigned i = 0; i < MAX_IB_PARTICLE_COUNT * VERTICES_PER_TRIANGLE; i++) {
-			*indices++ = static_cast<unsigned short>(i);
+			*indices++ = static_cast<unsigned int>(i);
 		}
 	}
 
@@ -1058,9 +1059,9 @@ void WeatherSystemClass::Render (RenderInfoClass &rinfo)
 			unsigned particlecount, submittedparticlecount;
 
 			#if WEATHER_PARTICLE_SORT
-			DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_SORTING, dynamic_fvf_type, static_cast<unsigned short>(bufferparticlecount * VERTICES_PER_TRIANGLE));
+			DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_SORTING, dynamic_fvf_type, static_cast<unsigned int>(bufferparticlecount * VERTICES_PER_TRIANGLE));
 			#else
-			DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(bufferparticlecount * VERTICES_PER_TRIANGLE));
+			DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(bufferparticlecount * VERTICES_PER_TRIANGLE));
 			#endif
 
 			// Copy the data into the sorting vertex buffer.
@@ -1200,9 +1201,9 @@ void WeatherSystemClass::Render (RenderInfoClass &rinfo)
 				DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
 
 				#if WEATHER_PARTICLE_SORT
-				SortingRendererClass::Insert_Triangles (0, static_cast<unsigned short>(submittedparticlecount), 0, static_cast<unsigned short>(submittedparticlecount * VERTICES_PER_TRIANGLE));
+				SortingRendererClass::Insert_Triangles (0, static_cast<unsigned int>(submittedparticlecount), 0, static_cast<unsigned int>(submittedparticlecount * VERTICES_PER_TRIANGLE));
 				#else
-				DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(submittedparticlecount), 0, static_cast<unsigned short>(submittedparticlecount * VERTICES_PER_TRIANGLE));
+				DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(submittedparticlecount), 0, static_cast<unsigned int>(submittedparticlecount * VERTICES_PER_TRIANGLE));
 				#endif
 			}
 
@@ -1211,6 +1212,7 @@ void WeatherSystemClass::Render (RenderInfoClass &rinfo)
 
 		WWASSERT (particleptr == nullptr);
 
+		Render_Splashes (rinfo);
 	}
 }
 
@@ -1331,6 +1333,87 @@ bool RainSystemClass::Update (WindClass *wind, const Vector3 &cameraposition)
 
 	// Base class update.
 	return (WeatherSystemClass::Update (wind, cameraposition));
+}
+
+
+/***********************************************************************************************
+ * RainSystemClass::Render_Splashes -- Droplets thrown up where a drop has just hit the ground	  *
+ *                                     near the camera (with wet ground, skyweather.cpp).		  *
+ *                                                                                             *
+ * WARNINGS: Called by Render, with its material, shader, texture and index buffer set.		  *
+ *=============================================================================================*/
+void RainSystemClass::Render_Splashes (RenderInfoClass &rinfo)
+{
+	const unsigned maxcount		= 1024;
+	const unsigned droplets		= 4;
+	const float		maxdistance = 11.0f;
+	const float		dropu [VERTICES_PER_TRIANGLE] = {0.375f, 0.425f, 0.325f};	// the round flake in WeatherParticles.tga
+	const float		dropv [VERTICES_PER_TRIANGLE] = {0.565f, 0.655f, 0.655f};
+
+	const Vector3 camera = rinfo.Camera.Get_Position();
+	const Vector3 view	= rinfo.Camera.Get_Transform().Get_Z_Vector();
+
+	static std::vector<SkyWeather::Splash> splashes, hits;
+	splashes.clear();
+	hits.clear();
+	SkyWeather::Get_Splashes (camera, maxdistance, splashes);
+	for (const SkyWeather::Splash &splash : splashes) {
+		if (((hits.size() + 1) * droplets <= maxcount) && (CollisionMath::Overlap_Test (rinfo.Camera.Get_Frustum(), splash.Position) != CollisionMath::OUTSIDE)) {
+			hits.push_back (splash);
+		}
+	}
+	if (hits.empty()) return;
+
+	const unsigned count = static_cast<unsigned>(hits.size()) * droplets;
+	DynamicVBAccessClass dynamicvb (BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, count * VERTICES_PER_TRIANGLE);
+	{
+		DynamicVBAccessClass::WriteLockClass lock (&dynamicvb);
+		VertexFormatXYZNDUV2 *vertex = lock.Get_Formatted_Vertex_Array();
+
+		for (const SkyWeather::Splash &splash : hits) {
+
+			const float age		= splash.Age;
+			const float fade		= WWMath::Clamp (1.0f - (splash.Position - camera).Length() / maxdistance, 0.0f, 1.0f);
+			const float size		= std::max (1.0f, (splash.Position - camera).Length() * 0.28f);		// not lost between the pixels
+			const float seed		= splash.Position.X * 37.1f + splash.Position.Y * 91.7f;
+
+			for (unsigned d = 0; d < droplets; d++) {
+
+				const float	  angle	 = seed + d * (2.0f * WWMATH_PI / droplets) + sinf (seed * 3.0f + d * 5.0f) * 0.6f;
+				const float	  reach	 = 0.05f + 0.05f * fabsf (sinf (seed * 7.0f + d * 2.3f));
+				const Vector3 outward (cosf (angle), sinf (angle), 0.0f);
+				const Vector3 position = splash.Position + outward * (0.02f + reach * age) + Vector3 (0.0f, 0.0f, 0.01f + reach * 5.2f * age * (1.0f - age));
+
+				Vector3 y = outward * reach + Vector3 (0.0f, 0.0f, reach * 5.2f * (1.0f - 2.0f * age));
+				y.Normalize();
+				Vector3 x = Vector3::Cross_Product (view, y);
+				if (x.Length2() < 1.0e-6f) x.Set (1.0f, 0.0f, 0.0f);
+				x.Normalize();
+
+				const float		w = 0.011f * size, h = 0.022f * size * (1.0f - 0.4f * age);
+				const Vector3  corner [VERTICES_PER_TRIANGLE] = {position - y * h, position + y * h + x * w, position + y * h - x * w};
+				const unsigned color = DX8Wrapper::Convert_Color (Vector3 (1.0f, 1.0f, 1.0f), fade * (1.0f - age * 0.6f));
+				for (unsigned v = 0; v < VERTICES_PER_TRIANGLE; v++) {
+					vertex->x		 = corner [v].X;
+					vertex->y		 = corner [v].Y;
+					vertex->z		 = corner [v].Z;
+					vertex->diffuse = color;
+					vertex->u1		 = dropu [v];
+					vertex->v1		 = dropv [v];
+					vertex++;
+				}
+			}
+		}
+	}
+	DX8Wrapper::Set_Vertex_Buffer (dynamicvb);
+	// (a depth bias: soft particles, which fade near the ground, leave these alone)
+	const float bias = -0.00002f;
+	DWORD biasbits;
+	memcpy (&biasbits, &bias, sizeof (biasbits));
+	DX8Wrapper::Apply_Render_State_Changes();
+	DX8Wrapper::Set_DX8_Render_State (D3DRS_DEPTHBIAS, biasbits);
+	DX8Wrapper::Draw_Triangles (0, count, 0, count * VERTICES_PER_TRIANGLE);
+	DX8Wrapper::Set_DX8_Render_State (D3DRS_DEPTHBIAS, 0);
 }
 
 
@@ -2078,11 +2161,15 @@ void WeatherMgrClass::Update (PhysicsSceneClass *scene, CameraClass *camera)
 		}
 	}
 
+	// The fog range follows the draw distance setting so that it keeps hiding the (scaled) far clip plane.
+	static float _fogscale = 1.0f;
+	const float fogscale = PhysicsSceneClass::Get_Draw_Distance_Scale();
 	fogmodified  = _Parameters [PARAMETER_FOG_START_DISTANCE].Update (time, false);
 	fogmodified |= _Parameters [PARAMETER_FOG_END_DISTANCE].Update (time, false);
-	if (Is_Dirty() || fogmodified) {
+	if (Is_Dirty() || fogmodified || (fogscale != _fogscale)) {
+		_fogscale = fogscale;
 		scene->Set_Fog_Enable (_FogEnabled);
-		scene->Set_Fog_Range (_Parameters [PARAMETER_FOG_START_DISTANCE].Value(), _Parameters [PARAMETER_FOG_END_DISTANCE].Value());
+		scene->Set_Fog_Range (_Parameters [PARAMETER_FOG_START_DISTANCE].Value() * fogscale, _Parameters [PARAMETER_FOG_END_DISTANCE].Value() * fogscale);
 	}
 
 	if (CombatManager::I_Am_Server()) {

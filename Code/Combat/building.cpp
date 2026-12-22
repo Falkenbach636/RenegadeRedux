@@ -54,6 +54,7 @@
 #include "soldier.h"
 #include "playerdata.h"
 #include "encyclopediamgr.h"
+#include "definitionmgr.h"
 #include "apppackettypes.h"
 #include "wwprofile.h"
 #include <algorithm>
@@ -1238,6 +1239,63 @@ BuildingGameObj::Set_Precision (void)
 
 /////////////////////////////////////////////////////////////////////////////
 //
+//	Add_Missing_Terminal_Screen
+//
+//	Most of the shipped multiplayer maps leave out the part of the Nod Refinery that holds the
+// screen and lights of its Master Control Terminal (MNREF_AG_3N), so the wall shows through the
+// terminal's empty frame. It is put in here, where the refinery's other parts are. Only for show:
+// it collides with nothing and isn't saved.
+//
+/////////////////////////////////////////////////////////////////////////////
+void
+BuildingGameObj::Add_Missing_Terminal_Screen (void)
+{
+	BuildingAggregateClass *sibling = nullptr;
+	RefMultiListIterator<BuildingAggregateClass> iterator (&Aggregates);
+	for (iterator.First (); !iterator.Is_Done (); iterator.Next ()) {
+		RenderObjClass *model = iterator.Peek_Obj ()->Peek_Model ();
+		if (model == nullptr) {
+			continue;
+		}
+		const char *name = model->Get_Name ();
+		if (stricmp (name, "MNREF_AG_3N") == 0) {
+			return ;
+		}
+		if (stricmp (name, "MNREF_AG_2") == 0) {
+			sibling = iterator.Peek_Obj ();
+		}
+	}
+
+	// By model: the presets' names differ from it.
+	DefinitionClass *definition = sibling != nullptr ? DefinitionMgrClass::Get_First (CLASSID_BUILDINGAGGREGATEDEF) : nullptr;
+	while (definition != nullptr) {
+		StringClass model = ((BuildingAggregateDefClass *)definition)->Get_Model_Name ();
+		strlwr (model.Peek_Buffer ());
+		if (strstr (model.Peek_Buffer (), "mnref_ag_3n") != nullptr) {
+			break;
+		}
+		definition = DefinitionMgrClass::Get_Next (definition, CLASSID_BUILDINGAGGREGATEDEF);
+	}
+	if (definition == nullptr) {
+		return ;
+	}
+
+	BuildingAggregateClass *screen = (BuildingAggregateClass *)definition->Create ();
+	if (screen->Peek_Model () != nullptr) {
+		screen->Set_Transform (sibling->Get_Transform ());
+		screen->Set_Collision_Group (UNCOLLIDEABLE_GROUP);
+		screen->Enable_Dont_Save (true);
+		// Into the root node: the level's visibility data knows nothing about it and would hide it.
+		PhysicsSceneClass::Get_Instance ()->Add_Static_Object (screen, 0);
+		Add_Aggregate (screen);
+	}
+	screen->Release_Ref ();
+	return ;
+}
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
 //	Collect_Building_Components
 //
 /////////////////////////////////////////////////////////////////////////////
@@ -1348,6 +1406,8 @@ BuildingGameObj::Collect_Building_Components (void)
 			}
 		}
 	}
+
+	Add_Missing_Terminal_Screen ();
 
 	//
 	// Iterate through all static lights in the level, assigning each building light to

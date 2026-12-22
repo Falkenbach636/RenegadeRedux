@@ -939,6 +939,17 @@ public:
 	void							Set_Polygon_Budgets(int static_count,int dynamic_count);
 	void							Get_Polygon_Budgets(int * static_count,int * dynamic_count);
 
+	/*
+	** Draw distance (OpenW3D): Set_Draw_Distance_Scale(1..3) multiplies the camera far clip plane and the
+	** fog range (CCameraClass, WeatherMgrClass) and the LOD polygon budgets by scale^2 (the visible ground
+	** area). Set_Max_LOD_Detail(true) lifts the LOD budgets so every object draws its top LOD.
+	** 1.0 / false = original. OPENW3D_DRAW_DISTANCE=<scale> and OPENW3D_MAX_LOD=0|1 override the settings.
+	*/
+	static void					Set_Draw_Distance_Scale(float scale);
+	static float				Get_Draw_Distance_Scale(void);
+	static void					Set_Max_LOD_Detail(bool onoff);
+	static bool					Get_Max_LOD_Detail(void);
+
 
 	void							Set_Update_Only_Visible_Objects(bool b) { UpdateOnlyVisibleObjects=b; }
 	bool							Get_Update_Only_Visible_Objects() { return UpdateOnlyVisibleObjects; }
@@ -1229,6 +1240,8 @@ protected:
 	*/
 	int							DynamicPolyBudget;
 	int							StaticPolyBudget;
+	static float				DrawDistanceScale;
+	static bool					MaxLODDetail;
 
 	/*
 	** Master lists of the objects in the system.   Each object will be in *one* of the

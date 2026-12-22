@@ -96,9 +96,12 @@ MenuBackDropClass::MenuBackDropClass (void)	:
 	//
 	//	Configure the view plane
 	//
-	const RectClass &screen_size = Render2DClass::Get_Screen_Resolution ();
+	//	The backdrop art (and the dialogs laid out over it, which are stretched to the screen in
+	//	both directions) was made for 4:3. Keep the 4:3 frustum at every aspect ratio so the
+	//	backdrop stretches the same way as the dialogs; deriving vfov from a wider screen cut
+	//	off its top and bottom (e.g. the main menu logo at 16:9).
 	float hfov = DEG_TO_RAD(45.0F);
-	float vfov = (screen_size.Height () / screen_size.Width ()) * hfov;
+	float vfov = 0.75F * hfov;
 	Camera->Set_View_Plane (hfov, vfov);
 
 	//

@@ -35,6 +35,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "mainloop.h"
+#include "rhi/rhi.h"
+#include "rendercapture.h"
 #include "init.h"
 #include "shutdown.h"
 #include "timemgr.h"
@@ -65,6 +67,8 @@
 #include "gamespyadmin.h"
 #include "demosupport.h"
 #include "GameSpy_QnR.h"
+#include "dlgconfigvideotab.h"
+#include "directinput.h"
 
 
 /*
@@ -123,8 +127,12 @@ void _Game_Main_Loop_Loop(void)
 
 	unsigned int time1 = TIMEGETTIME();
 
+   DlgConfigVideoTabClass::Apply_Pending_Resolution();	// OpenW3D: resolution chosen in the options
+   Rhi_Reflex_Simulation_Start();	// NVIDIA Reflex: latency sleep before input is read
    TimeManager::Update();
 
+   // OpenW3D: menu mode (any dialog open) for the lock mouse to window option; before input is read.
+   DirectInput::Set_Menu_Mode(DialogMgrClass::Get_Dialog_Count() > 0);
    Input::Update();
 
 
@@ -168,6 +176,9 @@ void _Game_Main_Loop_Loop(void)
 		cNetwork::Update();
 	}
 
+	RenderCaptureClass::Think();
+	Rhi_Reflex_Simulation_End();
+
 	// Denzil - Embedded browser
 #if WEBBROWSER_ENABLED
 	if (WebBrowser::IsWebPageDisplayed() == false) {
@@ -199,6 +210,11 @@ void _Game_Main_Loop_Loop(void)
 #ifdef OPENW3D_SDL3
 	Handle_SDL_Events();
 #endif
+
+	// Unattended render captures must keep rendering and simulating while in the background.
+	if (RenderCaptureClass::Is_Enabled() && !RenderCaptureClass::Is_Playing()) {
+		GameInFocus = true;
+	}
 
 #ifdef WWDEBUG
    // Sometimes it is useful to be able to artificially lower the frame rate

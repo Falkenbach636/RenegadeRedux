@@ -119,6 +119,7 @@ public:
 	static void				Initialize (void);
 	static void				Initialize_From_INI (const char *filename);
 	static void				Shutdown (void);
+	static void				Update_Screen_Size (void);	// OpenW3D: reload fonts/scale after a live resolution change
 
 	//
 	//	Font methods

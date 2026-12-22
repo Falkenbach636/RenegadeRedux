@@ -56,6 +56,8 @@ class BulletManager {
 public:
 	static	void	Init( void );
 	static	void	Shutdown( void );
+	// Frees the recycled beams. Emptying the scene hands live beams back to the recycler, so call this after it too.
+	static	void	Free_Beams( void );
 	static	void	Update( void );
 
 	static	bool	Save( ChunkSaveClass &csave );
@@ -63,6 +65,9 @@ public:
 
 	static	void	Create_Bullet( const AmmoDefinitionClass * def, const Vector3 & position,
 					const Vector3 & velocity, const ArmedGameObj * owner, float progress_time, const Vector3 & target, DamageableGameObj * target_object = nullptr );
+
+	// The ammo's beam effect from p0 to p1, without a bullet (render capture tests).
+	static	void	Create_Beam_Effect( const AmmoDefinitionClass * def, const Vector3 & p0, const Vector3 & p1 );
 };
 
 

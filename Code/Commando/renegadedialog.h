@@ -157,6 +157,7 @@ enum class RenegadeDialogID {
     IDD_MENU_SPLASH1 =                255,
     IDD_MENU_SPLASH2 =                256,
     IDD_MULTIPLAY_CONNECTION_REFUSED = 257,
+    IDD_CONFIG_ENHANCEMENTS =         258,
 };
 #define IDC_INVITE_BUDDY_BUTTON         3
 #define IDC_PAGE_BUTTON                 4
@@ -872,6 +873,39 @@ enum class RenegadeDialogID {
 #define IDC_IMAGE_CTRL                  1657
 #define IDC_REFUSAL_TEXT                1658
 #define IDC_BUY_RENEGADE                1659
+#define IDC_UPSCALER_COMBO              1700
+#define IDC_RENDER_SCALE_COMBO          1701
+#define IDC_RT_SHADOWS_CHECK            1702
+#define IDC_RT_AO_CHECK                 1703
+#define IDC_RT_REFLECTIONS_CHECK        1704
+#define IDC_RT_GI_CHECK                 1705
+#define IDC_HD_TEXTURES_CHECK           1706
+#define IDC_RT_RELIGHT_CHECK            1707
+#define IDC_BUMP_MAPS_CHECK             1708
+#define IDC_SMOOTH_SILHOUETTES_CHECK    1709
+#define IDC_SOFT_PARTICLES_CHECK        1710
+#define IDC_VOLUMETRIC_FOG_CHECK        1711
+#define IDC_DYNAMIC_LIGHTS_CHECK        1712
+#define IDC_EMISSIVE_LIGHTS_CHECK       1713
+#define IDC_WATER_CHECK                 1714
+#define IDC_HDR_CHECK                   1715
+#define IDC_LIT_DECALS_CHECK            1716
+#define IDC_FOV_COMBO                   1717
+#define IDC_HUD_SCALE_COMBO             1718
+#define IDC_MAX_FPS_COMBO               1719
+#define IDC_MOTION_BLUR_CHECK           1720
+#define IDC_DEPTH_OF_FIELD_CHECK        1721
+#define IDC_MAX_LOD_CHECK               1722
+#define IDC_DRAW_DISTANCE_COMBO         1723
+#define IDC_REFLEX_CHECK                1724
+#define IDC_RAW_MOUSE_CHECK             1725
+#define IDC_HEADPHONE_AUDIO_CHECK       1726
+#define IDC_REVERB_CHECK                1727
+#define IDC_DEBRIS_CHECK                1728
+#define IDC_DISPLAY_MODE_COMBO          1729
+#define IDC_LOCK_MOUSE_CHECK            1730
+#define IDC_VOLUMETRIC_SMOKE_CHECK      1731
+#define IDC_GRASS_CHECK                 1733
 #define IDC_VISIT_WEB_BUTTON            11037
 #define IDC_EXIT_BUTTON                 11038
 

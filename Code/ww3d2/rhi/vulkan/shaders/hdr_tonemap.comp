@@ -1,0 +1,57 @@
+#version 450
+
+// HDR resolve: the world image (RGBA16F, values above 1 kept: additive effects, ray traced lights)
+// plus bloom, through a tone curve that leaves the original range alone. The curve is the identity
+// up to the shoulder start and then rolls off exponentially towards 1 (C1 at the joint), applied to
+// the brightest channel with the colour scaled along (no hue shift); very bright colours blend towards
+// white like an overexposed film.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene;		// point clamp, render size
+layout(set = 0, binding = 4) uniform sampler2D bloom;		// linear clamp, half size (or 1x1 black)
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+
+layout(push_constant) uniform Constants
+{
+	vec4 size;		// x, y = render size
+	vec4 params;	// x = bloom strength, y = shoulder start, z = exposure, w = white blend
+} pc;
+
+float shoulder(float x)
+{
+	float k = pc.params.y;
+	if (x <= k) {
+		return x;
+	}
+	return k + (1.0 - k) * (1.0 - exp(-(x - k) / (1.0 - k)));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) {
+		return;
+	}
+	vec4 c = texelFetch(scene, p, 0);
+	// A pixel that isn't a number turns black, and the upscaler and blurs after this spread it into squares:
+	// take a neighbour's colour.
+	for (int k = 1; k <= 4 && (any(isnan(c)) || any(isinf(c))); ++k) {
+		ivec2 q = p + ivec2((k & 1) != 0 ? k : -k, (k & 2) != 0 ? k : -k);
+		c = texelFetch(scene, clamp(q, ivec2(0), ivec2(pc.size.xy) - 1), 0);
+	}
+	if (any(isnan(c)) || any(isinf(c))) {
+		c = vec4(0.0, 0.0, 0.0, 1.0);
+	}
+	vec2 uv = (vec2(p) + 0.5) / pc.size.xy;
+	vec3 hdr = max(c.rgb, vec3(0.0)) * pc.params.z + textureLod(bloom, uv, 0.0).rgb * pc.params.x;
+	float m = max(hdr.r, max(hdr.g, hdr.b));
+	vec3 mapped = m > 1e-5 ? hdr * (shoulder(m) / m) : hdr;
+	// Overexposure: the excess over 1 pushes towards white.
+	float excess = clamp((m - 1.0) * pc.params.w, 0.0, 1.0);
+	mapped = mix(mapped, vec3(max(mapped.r, max(mapped.g, mapped.b))), excess * 0.6);
+	// White is white: screen-blended light stops at 1 per channel while what is behind it doesn't (the ion
+	// cannon's beam over the sky came out pink).
+	mapped = mix(mapped, vec3(max(mapped.r, max(mapped.g, mapped.b))), smoothstep(0.8, 1.0, min(hdr.r, min(hdr.g, hdr.b))));
+	imageStore(result, p, vec4(clamp(mapped, 0.0, 1.0), c.a));
+}

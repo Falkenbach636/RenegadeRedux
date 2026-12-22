@@ -1,77 +1,69 @@
+# Renegade Redux
 
-# OpenW3D
+A modified version of the Command & Conquer: Renegade engine with a new Vulkan renderer, ray traced lighting and many visual upgrades. It is based on [OpenW3D](https://github.com/w3dhub/OpenW3D), which continues the [source code released by Electronic Arts](https://github.com/electronicarts/CnC_Renegade).
 
-This project is a continuation of the "Command & Conquer: Renegade" game engine that was released as open source software by EA [here](https://github.com/electronicarts/CnC_Renegade).
-It is being developed to be more portable to other platforms, to fix bugs and to develop a platform to build other Renegade like games on top of.
+**This is a modified version. It is not made, endorsed or supported by Electronic Arts, and it is not an official OpenW3D release.**
 
-## API Documentation
+**You need your own copy of C&C Renegade.** This repository and the setup contain no game data. The setup copies what it needs from your installation, which stays untouched.
 
-See the [documentation guide](docs/README.md) to generate the API reference locally
-and review documentation in pull requests.
+## Install
 
-## Dependencies
+1. Install C&C Renegade, for example from the [C&C Ultimate Collection on Steam](https://store.steampowered.com/bundle/39394/Command__Conquer_The_Ultimate_Collection/).
+2. Download `OpenW3D-Setup.exe` from the Releases page and run it.
+3. Choose your Renegade folder and a new, empty target folder.
+4. Optional: let the setup make the HD textures. They are created on your PC from your own game files, which takes a while.
 
-OpenW3D makes use of several open source libraries to provide cross platform support.
-In order to build the project they will need to be made available to the build system either via a package manager or manually installing and updating your path environment variables.
+Tested with the Steam version (1.037). Other versions may work; the setup warns you about them.
 
-For convenience we provide support for using vcpkg to install the required dependencies:
+### Requirements
 
-[SDL3](https://wiki.libsdl.org/SDL3/FrontPage)
+- 64-bit Windows
+- A graphics card with Vulkan 1.3. Ray traced lighting also needs hardware ray tracing (Vulkan ray query).
+- About 4.5 GB of free disk space with HD textures
 
-[OpenAL-soft](https://openal-soft.org/)
+NVIDIA DLSS and AMD FSR are optional. They are not part of this repository or the setup: if you choose them, the setup shows the vendor's licence and downloads the files from NVIDIA or AMD. Otherwise the game uses its own upscaler.
 
-[FFMpeg](https://www.ffmpeg.org/)
+## What is new
 
-[FreeType](https://freetype.org/)
+- Vulkan renderer, 64-bit, replacing Direct3D
+- Ray traced shadows, ambient occlusion, reflections and indirect light, and relighting of the original levels
+- HDR and bloom, temporal upscaling, volumetric fog and smoke
+- Grass, fuller trees with wind, tiberium crystals on cracked ground, rock relief
+- Water, waterfalls, moving clouds, rain with puddles
+- Volumetric explosions and fire, vehicle headlights
+- HD textures and material maps made from your own game files
 
-[ICU4C](https://icu.unicode.org/)
+Every upgrade can be switched off under Options > Configuration > Enhancements.
 
-[Qt](https://www.qt.io/)
+## Known issues
 
-In addition to these, we also use these less commonly packaged libraries that are pulled in by the build system. You do not need to provide these manually unless you are building off line:
+- A hard light edge remains on a wall in the GDI Power Plant on C&C_Hourglass.
+- Some tiberium fields end in a straight line of light (C&C_Canyon, mission 1).
+- The new effects have had little testing in multiplayer.
 
-[Crunch](https://github.com/DaemonEngine/crunch)
+## Build
 
-[GameSpySDK](https://github.com/TheAssemblyArmada/GamespySDK)
+Tested with Visual Studio 2022 (x64) and [vcpkg](https://vcpkg.io). The dependencies are listed in [vcpkg.json](vcpkg.json).
 
+```
+cmake --preset win -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DW3D_TOOLS=OFF -DW3D_BUILD_OPTION_FFMPEG=ON -DW3D_BUILD_OPTION_OPENAL=ON -DW3D_BUILD_OPTION_MILES=OFF
+cmake --build --preset win
+```
 
-## Compiling the Project
+Optional: `-DW3D_STREAMLINE_DIR=<Streamline SDK>` for DLSS and Reflex, `-DW3D_FIDELITYFX_DIR=<FidelityFX SDK>` for FSR.
 
-For most platforms the following command should build the project with the default configuration when run from the root folders of a cloned copy of this repository:
+- The renderer's design: [docs/RHI_DESIGN.md](docs/RHI_DESIGN.md)
+- The setup and the HD texture generator: [setup/](setup/)
+- Tests: [tests/README.md](tests/README.md)
 
-`cmake -B build . && cmake --build build`
+## Credits
 
-The build artifacts will end up in the `build` subdirectory which will be created.
+- Westwood Studios and Electronic Arts: C&C Renegade and its source code
+- The [OpenW3D](https://github.com/w3dhub/OpenW3D) contributors and W3D Hub: the project this version builds on
+- Real-ESRGAN, FFmpeg, OpenAL Soft, {fmt}, volk, Vulkan Memory Allocator and the other libraries used
 
-It is also possible to build from various IDE by using the presets provided in `CMakePresets.json`.
-
-You can also create your own prests by creating and populating `CMakeUserPresets.json` in the root folder of the cloned repository. This is useful for development or testing purposes to create additional build options.
-See [cmake-presets](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html) for more information.
-
-## Tests
-
-See the [test guide](tests/README.md) for building, running, and adding automated tests.
-
-## Running the Game
-
-To use the compiled binaries, you must provide game data. At the time of writing only the original C&C: Renegade game is tested and supported.
-The C&C Ultimate Collection is available for purchase on [EA App](https://www.ea.com/en-gb/games/command-and-conquer/command-and-conquer-the-ultimate-collection/buy/pc) or [Steam](https://store.steampowered.com/bundle/39394/Command__Conquer_The_Ultimate_Collection/).
-The compiled binaries will also work with a fully patched installation from the original CDs.
-
-## Known Issues
-
-The “Debug” configuration of the “Commando” project (the Renegade main project) will sometimes fail to link the final executable.
-This is due to Windows Defender incorrectly detecting RenegadeD.exe containing a virus (possibly due to the embedded browser code).
-Excluding the output `/Run/` folder found in the root of this repository in Windows Defender should resolve this for you.
-
-## Contributing
-
-We welcome contributions to the project! If you’re interested in contributing, you need to have knowledge of C++.
-Join the developer chat on [Discord](https://discord.com/invite/jMmmRa2) for more information on how to get started.
-Please make sure to read our [Contributing Guidelines](CONTRIBUTING.md) before submitting a pull request.
+Large parts of the new code were written with the help of an AI assistant (Claude).
 
 ## License
 
-EA has not endorsed and does not support this project. All trademarks are the property of their respective owners.
-
-This repository and its contents are licensed under the GPL v3 license, with additional terms applied. Please see [LICENSE.md](LICENSE.md) for details.
+GPL v3 with additional terms from Electronic Arts, see [LICENSE.md](LICENSE.md). All trademarks belong to their respective owners.

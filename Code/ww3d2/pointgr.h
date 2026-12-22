@@ -46,6 +46,7 @@
 #include "vector4.h"
 #include "vector3.h"
 #include "vector2.h"
+#include "matrix4.h"
 
 class VertexMaterialClass;
 class RenderInfoClass;
@@ -121,7 +122,21 @@ public:
 
 	void						Render(RenderInfoClass &rinfo);
 
+	// OpenW3D: the points are smoke / dust (the particle buffer knows from its emitter): with volumetric
+	// smoke on they are drawn as volumes instead of sprites.
+	void						Set_Volume_Candidate(bool onoff)	{ VolumeCandidate = onoff; }
+	// The points are fire (fireparticles.cpp): fireballs and flames are drawn as volumes too.
+	// kind: Fire_Emitter_Kind (2: an explosion's emitter); scale: the size of the emitter's largest particles.
+	void						Set_Fire_Candidate(int kind, float scale)	{ FireCandidate = kind; FireScale = scale; }
+	static int				Fire_Emitter_Kind(const char *name);
+
 protected:
+	// OpenW3D: volumetric smoke (see pointgr.cpp)
+	bool						Submit_Volume_Particles(const Matrix4 &view, const Vector3 *loc, const Vector4 *diffuse,
+									const float *size, const unsigned char *frame);
+	bool						Submit_Fire_Particles(const Matrix4 &view, const Vector3 *loc, const Vector4 *diffuse,
+									const float *size, const unsigned char *frame);
+
 	// Update arrays.
 	void						Update_Arrays(Vector3 *point_loc,
 									Vector4 *point_diffuse,
@@ -169,6 +184,9 @@ protected:
 	// Internal state:
 	PointModeEnum			PointMode;					// are points tris or quads?
 	unsigned int			Flags;						// operation control flags
+	bool						VolumeCandidate = false;	// OpenW3D: see Set_Volume_Candidate
+	int						FireCandidate = 0;		// see Set_Fire_Candidate
+	float						FireScale = 1.0f;
 	float						DefaultPointSize;			// point size (size array overrides if present)
 	Vector3					DefaultPointColor;		// point color (color array overrides if present)
 	float						DefaultPointAlpha;		// point alpha (alpha array overrides if present)

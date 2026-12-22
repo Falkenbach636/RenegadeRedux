@@ -1,0 +1,38 @@
+#version 460
+
+// Applies the (denoised) RT lighting mask to the world image: colour x (1 - shadow) x AO.
+// With the debug view on, shows the mask's classification colours over the scene's brightness.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D mask;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;
+	vec4 eye;
+	vec4 render;		// width, height
+	vec4 sun;
+	vec4 params;		// y = debug view
+} pc;
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	vec4 m = texelFetch(mask, p, 0);
+	if (pc.params.y > 0.5) {
+		vec3 c = m.a > 0.5 ? m.rgb : vec3(0.0);
+		imageStore(result, p, vec4(c * (0.4 + 0.6 * dot(color.rgb, vec3(0.33))), 1.0));
+		return;
+	}
+	if (m.a > 0.5) {
+		color.rgb *= (1.0 - m.r) * m.g;
+	}
+	imageStore(result, p, color);
+}

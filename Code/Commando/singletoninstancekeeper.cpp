@@ -34,6 +34,7 @@
  * Functions:                                                                                  *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+#include <cstdlib>
 #include "singletoninstancekeeper.h"
 #include "wwdebug.h"
 #include "AutoStart.h"
@@ -111,7 +112,8 @@ SingletonInstanceKeeperClass::Verify_Safe_To_Execute (void)
 	//
 	if (::GetLastError () == ERROR_ALREADY_EXISTS) {
 
-		if (AllowMultipleInstances) {
+		// OPENW3D_SECOND_INSTANCE=1: test runs while a game is open.
+		if (AllowMultipleInstances || getenv("OPENW3D_SECOND_INSTANCE") != nullptr) {
 			WWDEBUG_SAY (("Renegade is already running but AllowMultipleInstances is true\n"));
 			retval = true;
 		} else {

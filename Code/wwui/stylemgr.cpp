@@ -123,6 +123,8 @@ float							StyleMgrClass::ScaleY						= 1.0F;
 DynamicVectorClass<StringClass>	StyleMgrClass::FontFileList;
 StringClass								StyleMgrClass::EventAudioList[StyleMgrClass::EVENT_AUDIO_MAX];
 
+static StringClass						_IniFilename;	// OpenW3D: remembered for Update_Screen_Size
+
 
 ////////////////////////////////////////////////////////////////
 //
@@ -172,6 +174,7 @@ void
 StyleMgrClass::Initialize_From_INI (const char *filename)
 {
 	Shutdown ();
+	_IniFilename = filename;	// OpenW3D
 
 	//
 	//	Compute the scale
@@ -319,11 +322,37 @@ StyleMgrClass::Shutdown (void)
 	for (index = 0; index < FontFileList.Count (); index ++) {
 		WW3DAssetManager::Get_Instance()->Remove_Font(FontFileList[index]);
 	}
+	FontFileList.Delete_All ();	// OpenW3D: Initialize_From_INI may run again (Update_Screen_Size)
 
 	//
 	//	Free the backdrop texture
 	//
 	REF_PTR_RELEASE (BackdropTexture);
+	return ;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
+//	Update_Screen_Size (OpenW3D)
+//
+//	The font point sizes and ScaleX/ScaleY follow the screen size.
+// After a live resolution change, reload them for the new size.
+// Fonts already handed out stay alive (the asset manager keeps a
+// reference); their users pick up the new ones when they re-assign.
+//
+////////////////////////////////////////////////////////////////
+void
+StyleMgrClass::Update_Screen_Size (void)
+{
+	if (_IniFilename.Is_Empty ()) {
+		ScaleX = Render2DClass::Get_Screen_Resolution().Width () / 800.0F;
+		ScaleY = Render2DClass::Get_Screen_Resolution().Height () / 600.0F;
+		return ;
+	}
+
+	StringClass filename = _IniFilename;	// Initialize_From_INI overwrites _IniFilename
+	Initialize_From_INI (filename);
 	return ;
 }
 

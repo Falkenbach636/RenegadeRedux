@@ -45,6 +45,7 @@
 	#include "vector3.h"
 #endif
 
+class RenderObjClass;
 class	ChunkSaveClass;
 class	ChunkLoadClass;
 
@@ -64,6 +65,7 @@ public:
 	static	bool	Load( ChunkLoadClass &cload );
 
 	static	Vector3	Get_Muzzle_Pos();
+	static	RenderObjClass *	Peek_Model();		// hands and weapon, nullptr: none
 };
 
 #endif

@@ -27,6 +27,8 @@
 #include <AL/al.h>
 #include <AL/alc.h>
 #include <AL/alext.h>
+#include <AL/efx.h>
+#include <AL/efx-presets.h>
 #include <string.h>
 
 class FFMpegBufferClass;
@@ -93,9 +95,32 @@ public:
 		return AL_FORMAT_MONO8;
 	}
 	
+protected:
+	// Optional spatial enhancements (see WWAudioClass::Set_Headphone_Mode etc.)
+	void On_Headphone_Mode_Changed() override;
+	void On_Reverb_Settings_Changed() override;
+	void Update_Environment_Effects(unsigned int milliseconds) override;
+public:
+	void Debug_Describe(char *text, int size) override;
+protected:
+
 private:
 	void Close_2D_Device();
-  
+
+	// HRTF helpers
+	int Build_Context_Attributes(ALCint *attributes, int max_count) const;
+	bool Is_HRTF_Requested() const;
+	void Log_HRTF_Status() const;
+
+	// EFX reverb helpers
+	bool Load_EFX_Functions();
+	bool Create_Reverb();
+	void Destroy_Reverb();
+	void Update_Reverb_State();
+	void Connect_Reverb_Sends(bool connect);
+	void Apply_Reverb_Properties(const EFXEAXREVERBPROPERTIES &props, float slot_gain);
+	static const EFXEAXREVERBPROPERTIES &Get_Reverb_Preset(REVERB_ENVIRONMENT env);
+
 	void Allocate_Handles();
 	void Release_Handles();
 	void ReAssign_Handles();
@@ -130,6 +155,32 @@ private:
 	ALCcontext *m_alcContext;
 	int m_SpeakerType;
 	int m_CurrentCacheSize;
+
+	// EFX entry points (loaded at runtime, only when reverb is used)
+	LPALGENEFFECTS m_alGenEffects;
+	LPALDELETEEFFECTS m_alDeleteEffects;
+	LPALEFFECTI m_alEffecti;
+	LPALEFFECTF m_alEffectf;
+	LPALEFFECTFV m_alEffectfv;
+	LPALGENAUXILIARYEFFECTSLOTS m_alGenAuxiliaryEffectSlots;
+	LPALDELETEAUXILIARYEFFECTSLOTS m_alDeleteAuxiliaryEffectSlots;
+	LPALAUXILIARYEFFECTSLOTI m_alAuxiliaryEffectSloti;
+	LPALAUXILIARYEFFECTSLOTF m_alAuxiliaryEffectSlotf;
+
+	// Reverb state
+	ALuint m_ReverbEffect;
+	ALuint m_ReverbSlot;
+	bool m_ReverbCreated;       // effect + slot exist on the current context
+	bool m_ReverbFailed;        // creation failed on this device, don't retry every frame
+	bool m_ReverbIsEAX;         // AL_EFFECT_EAXREVERB (true) or AL_EFFECT_REVERB (false)
+	bool m_ReverbConnected;     // 3D sources currently send to m_ReverbSlot
+	REVERB_ENVIRONMENT m_ReverbTarget;
+	EFXEAXREVERBPROPERTIES m_ReverbFrom;
+	EFXEAXREVERBPROPERTIES m_ReverbCurrent;
+	float m_ReverbFadeElapsed;  // seconds into the current cross-fade
+	float m_ReverbFadeTime;     // total cross-fade time in seconds (0 = no fade active)
+	float m_ReverbGainFrom;
+	float m_ReverbGainCurrent;
 };
 
 #endif /* __OPENALAUDIO_H */

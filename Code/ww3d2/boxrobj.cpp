@@ -490,10 +490,10 @@ void BoxRenderObjClass::render_box(RenderInfoClass & /*rinfo*/,const Vector3 & c
 		/*
 		** Dump the faces into the sorting dynamic index buffer.
 		*/
-		DynamicIBAccessClass ibaccess(static_cast<unsigned short>(buffer_type),NUM_BOX_FACES*3);
+		DynamicIBAccessClass ibaccess(static_cast<unsigned int>(buffer_type),NUM_BOX_FACES*3);
 		{
 			DynamicIBAccessClass::WriteLockClass lock(&ibaccess);
-			unsigned short * indices = lock.Get_Index_Array();
+			unsigned int * indices = lock.Get_Index_Array();
 			for (int i=0; i<NUM_BOX_FACES; i++) {
 				indices[3*i] = _BoxFaces[i][0];
 				indices[3*i+1] = _BoxFaces[i][1];

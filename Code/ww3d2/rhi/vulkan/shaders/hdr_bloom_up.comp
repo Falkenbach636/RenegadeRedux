@@ -1,0 +1,33 @@
+#version 450
+
+// Bloom (HDR): one step of the upsample chain: this level of the downsample chain plus the next
+// smaller level, upsampled with a 3x3 tent filter.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D smaller;		// linear clamp: the next smaller (upsampled) level
+layout(set = 0, binding = 4) uniform sampler2D current;		// this level of the downsample chain
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+
+layout(push_constant) uniform Constants
+{
+	vec4 size;		// x, y = output size; z, w = 1 / smaller size
+	vec4 params;	// x = radius (in smaller texels)
+} pc;
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) {
+		return;
+	}
+	vec2 uv = (vec2(p) + 0.5) / pc.size.xy;
+	vec2 t = pc.size.zw * pc.params.x;
+	vec3 s = textureLod(smaller, uv + vec2(-t.x, -t.y), 0.0).rgb + textureLod(smaller, uv + vec2(t.x, -t.y), 0.0).rgb +
+		textureLod(smaller, uv + vec2(-t.x, t.y), 0.0).rgb + textureLod(smaller, uv + vec2(t.x, t.y), 0.0).rgb;
+	s += 2.0 * (textureLod(smaller, uv + vec2(0.0, -t.y), 0.0).rgb + textureLod(smaller, uv + vec2(0.0, t.y), 0.0).rgb +
+		textureLod(smaller, uv + vec2(-t.x, 0.0), 0.0).rgb + textureLod(smaller, uv + vec2(t.x, 0.0), 0.0).rgb);
+	s += 4.0 * textureLod(smaller, uv, 0.0).rgb;
+	vec3 c = texelFetch(current, p, 0).rgb;
+	imageStore(result, p, vec4(c + s / 16.0, 1.0));
+}

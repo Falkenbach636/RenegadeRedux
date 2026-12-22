@@ -76,6 +76,7 @@ static WideStringClass renderer_team_heading;
 static WideStringClass renderer_team_strings[MAX_TEAMS];
 static Vector3 renderer_team_colors[MAX_TEAMS];
 static bool renderer_is_intermission_true;
+static bool renderer_screen_size_changed = false;	// OpenW3D: forces a rebuild after a resolution change
 
 //------------------------------------------------------------------------------------
 void cTeamManager::Onetime_Init(void)
@@ -109,6 +110,17 @@ void cTeamManager::Onetime_Shutdown(void)
 		WWASSERT(PFont != nullptr);
 		PFont->Release_Ref();
 		PFont = nullptr;
+	}
+}
+
+//------------------------------------------------------------------------------------
+// OpenW3D: after a live resolution change, refresh the screen mapping and force the
+// cached team list to be rebuilt.
+void cTeamManager::Update_Screen_Size(void)
+{
+	if (PTextRenderer != nullptr) {
+		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		renderer_screen_size_changed = true;
 	}
 }
 
@@ -586,6 +598,10 @@ void cTeamManager::Render_Team_List(void)
 	WWASSERT(PTheGameData != nullptr);
 	if (The_Game()->IsIntermission.Is_True()!=renderer_is_intermission_true) {
 		renderer_is_intermission_true=The_Game()->IsIntermission.Is_True();
+		changed=true;
+	}
+	if (renderer_screen_size_changed) {	// OpenW3D
+		renderer_screen_size_changed=false;
 		changed=true;
 	}
 

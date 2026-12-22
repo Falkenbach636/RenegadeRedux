@@ -311,6 +311,7 @@ protected:
 	void											Reset_Components(void);
 	void											Add_Mesh(StaticPhysClass * terrain);
 	void											Remove_Mesh(StaticPhysClass * terrain);
+	void				Add_Missing_Terminal_Screen (void);
 	void											Add_Aggregate(BuildingAggregateClass * aggregate);
 	void											Remove_Aggregate(BuildingAggregateClass * aggregate);
 	void											Add_Light(LightPhysClass * light);

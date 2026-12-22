@@ -1,0 +1,393 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Ray traced sun shadows and ambient occlusion (OPENW3D_RT_SHADOWS, OPENW3D_RT_AO). Writes a mask that
+// rt_denoise filters and rt_composite applies to the world image:
+//   r  how much of the colour the sun shadow removes (0 = none)
+//   g  AO factor (1 = open)
+//   b  view distance (for the denoiser's edge test)
+//   a  1 where the primary ray found the rasterised surface
+//
+// Renegade's level geometry is prelit: its baked lighting already has the shadows of static geometry,
+// but nothing moving casts into it. Characters and vehicles are lit at run time and never get shadows.
+// So per pixel:
+//   - the surface is found with a primary ray (its instance says how it is lit);
+//   - shadow rays go towards the sun disc. Dynamically lit surfaces test every caster, but only when the
+//     engine lit them with the sun. Prelit surfaces (mode 1) only get shadows of dynamic casters, and only
+//     where no static geometry blocks the sun (there the baked lighting already is the shadow). Mode 2
+//     tests everything everywhere (comparison);
+//   - AO rays (cosine-weighted, AO radius) darken by how close the surroundings are.
+// Pixels the primary ray does not find are left alone: surfaces missing from the scene (effects) and the
+// first-person weapon (drawn with its own projection, so its depth does not give a world position).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int SHADOW_SAMPLES = 1;
+layout(constant_id = 1) const int AO_SAMPLES = 4;
+layout(constant_id = 2) const float SUN_ANGLE = 0.02;	// angular radius of the sun disc (radians)
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D previous_reservoir;	// local lights: last frame's reservoirs
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D reservoir_out;	// light, W, M, view distance
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = shadow strength
+	vec4 params;		// x = shadow mode (0 off), y = debug view, z = AO strength (0 off), w = AO radius
+} pc;
+
+const uint MASK_STATIC = 1u;
+const uint MASK_DYNAMIC = 6u;	// with the player's own body
+const int CUSTOM_DYNAMIC = 1;
+const int CUSTOM_SUNLIT = 2;		// drawn with the sun among its lights
+
+vec3 world_at(ivec2 p, float depth)
+{
+	vec2 screen = vec2(p) - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+// Neighbour position on one side, preferring the side whose depth continues the surface (no edge).
+vec3 neighbour(ivec2 p, ivec2 step_dir, vec3 centre, float depth)
+{
+	ivec2 size = ivec2(pc.render.xy);
+	ivec2 a = clamp(p + step_dir, ivec2(0), size - 1);
+	ivec2 b = clamp(p - step_dir, ivec2(0), size - 1);
+	float da = texelFetch(scene_depth, a, 0).r;
+	float db = texelFetch(scene_depth, b, 0).r;
+	if (abs(da - depth) <= abs(db - depth)) {
+		return world_at(a, da) - centre;
+	}
+	return centre - world_at(b, db);
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+// Two numbers in [0,1) for sample i of this pixel and frame.
+vec2 random2(ivec2 p, uint i)
+{
+	uint h = hash(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ hash(uint(pc.eye.w) * 97u + i));
+	return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+void basis(vec3 n, out vec3 t, out vec3 b)
+{
+	t = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0, 0, 1)) : cross(n, vec3(1, 0, 0)));
+	b = cross(n, t);
+}
+
+bool occluded_within(vec3 origin, vec3 direction, float range, uint mask)
+{
+	rayQueryEXT shadow;
+	rayQueryInitializeEXT(shadow, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask,
+		origin, 0.02, direction, range);
+	RT_PROCEED(shadow)
+	return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+bool occluded(vec3 origin, vec3 direction, uint mask)
+{
+	rayQueryEXT shadow;
+	rayQueryInitializeEXT(shadow, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask,
+		origin, 0.02, direction, 1000.0);
+	RT_PROCEED(shadow)
+	return rayQueryGetIntersectionTypeEXT(shadow, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	imageStore(reservoir_out, p, vec4(-1.0, 0.0, 0.0, -1.0));	// none, unless the local lights below store one
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0) {
+		imageStore(result, p, vec4(0.0, 1.0, 0.0, 0.0));
+		return;
+	}
+	vec3 world = world_at(p, depth);
+	bool grass = rt_grass_to_ground(p, world);
+	vec3 to_surface = world - pc.eye.xyz;
+	float distance = length(to_surface);
+	vec3 view_dir = to_surface / max(distance, 1e-4);
+
+	// Leaves: the sun's part of their light is known; take it away where something blocks the sun, the tree's other
+	// leaves included (these let some light through).
+	float leaf = rt_leaf(p);
+	if (leaf > 0.0 && pc.params.y < 0.5) {
+		float blocked = 0.0;
+		if (pc.params.x > 0.5) {
+			vec3 t, b;
+			basis(pc.sun.xyz, t, b);
+			for (int i = 0; i < SHADOW_SAMPLES; ++i) {
+				vec2 r = random2(p, uint(i));
+				float radius = sqrt(r.x), angle = r.y * 6.2831853;
+				vec3 aside = t * cos(angle) + b * sin(angle);
+				// A leaf is in a soft, moving half-shade: start anywhere around it, a little off its own card.
+				blocked += occluded(world + (pc.sun.xyz * 0.25 + aside * radius * 0.12) * min(distance * 0.1, 1.0),
+					normalize(pc.sun.xyz + aside * radius * SUN_ANGLE * 2.0), RT_CASTS) ? 1.0 : 0.0;
+			}
+		}
+		imageStore(result, p, vec4(leaf * min(2.0 * pc.sun.w, 1.0) * 0.75 * blocked / float(SHADOW_SAMPLES), 1.0, distance, 1.0));
+		return;
+	}
+
+	// Geometric normal from the depth buffer, facing the camera.
+	vec3 dx = neighbour(p, ivec2(1, 0), world, depth);
+	vec3 dy = neighbour(p, ivec2(0, 1), world, depth);
+	vec3 normal = cross(dx, dy);
+	float normal_length = length(normal);
+	normal = normal_length > 1e-12 ? normal / normal_length : -view_dir;
+	if (grass) {
+		normal = vec3(0.0, 0.0, 1.0);
+	}
+	if (dot(normal, view_dir) > 0.0) {
+		normal = -normal;
+	}
+
+	// Primary ray: which surface is this, and how is it lit?
+	int custom = 0;
+	bool found = false;
+	float sun_ratio = 0.0;
+	{
+		rayQueryEXT query;
+		RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
+		RT_PROCEED(query)
+		if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+			float t = grass ? distance : rayQueryGetIntersectionTEXT(query, true);
+			if (abs(t - distance) <= distance * 0.02 + 0.05) {
+				custom = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+				int material_index = rt_material_index(custom);
+				found = material_index < 0 || (rt_materials[material_index].flags & RT_MATERIAL_CONTAINS_EYE) == 0u;
+				sun_ratio = material_index >= 0 ? rt_materials[material_index].sun_ratio : 0.0;
+				// Level relighting computes this pixel's light (shadows included): no mask here.
+				if (rt_sun_color.w > 0.0 && material_index >= 0 && (rt_materials[material_index].flags & RT_MATERIAL_RELIGHT) != 0u &&
+					(rt_materials[material_index].flags & RT_MATERIAL_COLOR) != 0u && pc.params.y < 0.5) {
+					found = false;
+				}
+			}
+		}
+	}
+	if (!found) {
+		imageStore(result, p, vec4(0.0, 1.0, distance, 0.0));
+		return;
+	}
+	bool dynamic_lit = (custom & CUSTOM_DYNAMIC) != 0;
+	int own_material = rt_material_index(custom);
+	uint casters = own_material >= 0 && (rt_materials[own_material].flags & RT_MATERIAL_VIEW_MODEL) != 0u ? RT_CASTS & ~4u : RT_CASTS;
+	bool sunlit = (custom & CUSTOM_SUNLIT) != 0;
+	vec3 origin = world + normal * (0.03 + distance * 0.002);	// off the surface: depth precision drops with distance
+	float facing = dot(normal, pc.sun.xyz);
+
+	if (pc.params.y > 1.5) {
+		// Local light debug view, exact over all lights (what the sampled estimate converges to):
+		// r = light the local lights send here, g = share removed by dynamic casters, b = the part of
+		// that removed by the player's own body (instance around the camera).
+		float total = 0.0, removed = 0.0, by_eye = 0.0;
+		bool all_casters = dynamic_lit;
+		uint first, last;
+		rt_light_cell(world, first, last);
+		for (uint e = first; e < (dynamic_lit ? first : last); ++e) {
+			int i = int(rt_light_grid[e]);
+			float w = rt_light_weight(i, world, normal);
+			if (w <= 0.0) {
+				continue;
+			}
+			total += w;
+			vec3 to_light = rt_lights[i].position.xyz - origin;
+			float range = length(to_light) - 0.3;
+			if (range <= 0.05) {
+				continue;
+			}
+			vec3 direction = to_light / (range + 0.3);
+			if (!all_casters && occluded_within(origin, direction, range, MASK_STATIC)) {
+				continue;
+			}
+			rayQueryEXT q;
+			rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, all_casters ? RT_CASTS : MASK_DYNAMIC, origin, 0.02, direction, range);
+			RT_PROCEED(q)
+			if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+				removed += w;
+				int mi = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
+				if (mi >= 0 && (rt_materials[mi].flags & RT_MATERIAL_CONTAINS_EYE) != 0u) {
+					by_eye += w;
+				}
+			}
+		}
+		float other = 0.3 + ((sunlit && facing > 0.0) ? facing : 0.0);
+		vec3 c = vec3(min(total, 1.0), removed / (total + other), by_eye / (total + other));
+		imageStore(result, p, vec4(c, 1.0));
+		return;
+	}
+	if (pc.params.y > 0.5) {
+		// Debug view: r dynamically lit (1) / prelit (0.3), g static geometry blocks the sun, b a dynamic
+		// caster does; magenta: dynamically lit without the sun; grey: faces away from the sun.
+		vec3 c = vec3(dynamic_lit ? 1.0 : 0.3, occluded(origin, pc.sun.xyz, MASK_STATIC) ? 1.0 : 0.0,
+			occluded(origin, pc.sun.xyz, MASK_DYNAMIC) ? 1.0 : 0.0);
+		if (dynamic_lit && !sunlit) {
+			c = vec3(1.0, 0.0, 1.0);
+		}
+		if (facing <= 0.0) {
+			c = vec3(0.25);
+		}
+		imageStore(result, p, vec4(c, 1.0));
+		return;
+	}
+
+	// Sun shadow: fraction of the sun disc's rays that a counted caster blocks.
+	float shadow = 0.0;
+	bool shadow_mode = pc.params.x > 0.5;
+	bool all_everywhere = pc.params.x > 1.5;
+	if (shadow_mode && facing > 0.0 && (sunlit || !dynamic_lit || all_everywhere)) {
+		vec3 t, b;
+		basis(pc.sun.xyz, t, b);
+		bool all_casters = all_everywhere || dynamic_lit;
+		float blocked = 0.0;
+		for (int i = 0; i < SHADOW_SAMPLES; ++i) {
+			vec2 r = random2(p, uint(i));
+			float radius = sqrt(r.x) * SUN_ANGLE;
+			float angle = r.y * 6.2831853;
+			vec3 direction = normalize(pc.sun.xyz + (t * cos(angle) + b * sin(angle)) * radius);
+			if (!all_casters && occluded(origin, direction, MASK_STATIC)) {
+				continue;	// prelit and already in a static shadow: baked in
+			}
+			if (occluded(origin, direction, all_casters ? casters : MASK_DYNAMIC)) {
+				blocked += 1.0;
+			}
+		}
+		// Dynamically lit: the sun's share of the lighting follows N.L (Lambert). Prelit: unknown, so
+		// most of 'strength' as soon as the surface faces the sun.
+		float share = dynamic_lit ? facing : smoothstep(0.0, 0.25, facing);
+		float strength = pc.sun.w;
+		if (dynamic_lit && sun_ratio > 0.0) {
+			// Known lights: the sun's share of this pixel's light, removed in full (twice the
+			// strength setting, so the default 0.5 is exact), as the engine lights a shaded object.
+			float sun = facing * sun_ratio;
+			share = sun / (sun + 1.0);
+			strength = min(2.0 * pc.sun.w, 1.0);
+		}
+		shadow = strength * share * blocked / float(SHADOW_SAMPLES);
+	}
+
+	// Local light shadows: the level's point and spot lights (rt_lights), binned into a world grid.
+	// ReSTIR-style light sampling: the cell's lights are resampled in proportion to what they send here
+	// (W3D fall-off x spot cone x N.L), then combined with last frame's reservoir at the reprojected
+	// pixel (temporal reuse, M capped at 20), and one shadow ray goes to the light chosen. weight(y) x W
+	// x blocked(y) estimates the light lost to dynamic casters for any number of lights. As for the sun,
+	// prelit receivers only lose light to dynamic casters where no static geometry blocks it.
+	int light_count = int(rt_lights_header.x);
+	float local_strength = rt_lights_header.y;
+	// Only prelit receivers: dynamically lit objects keep the engine's lighting, which has no local
+	// shadows (lamps often sit against or inside them, and their meshes would shadow each other).
+	if (local_strength > 0.0 && light_count > 0 && (!dynamic_lit || all_everywhere)) {
+		uint first, last;
+		rt_light_cell(world, first, last);
+		float total = 0.0;
+		int chosen = -1;
+		float chosen_weight = 0.0;
+		for (uint e = first; e < last; ++e) {
+			int i = int(rt_light_grid[e]);
+			float w = rt_light_weight(i, world, normal);
+			if (w <= 0.0) {
+				continue;
+			}
+			total += w;
+			if (random2(p, 300u + e).x * total < w) {	// streaming selection: P(i) = w_i / total
+				chosen = i;
+				chosen_weight = w;
+			}
+		}
+		if (chosen >= 0) {
+			// Reservoir of this frame's candidates: weight sum 'total', one candidate set (M = 1).
+			float w_sum = total;
+			float m = 1.0;
+			if (rt_lights_header.w > 0.5) {
+				vec4 clip = rt_previous_vp * vec4(world, 1.0);
+				if (clip.w > 1e-5) {
+					vec2 ndc = clip.xy / clip.w;
+					ivec2 q = ivec2(vec2((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5) * pc.render.xy);
+					if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(pc.render.xy)))) {
+						vec4 r = texelFetch(previous_reservoir, q, 0);
+						int previous_light = int(r.x + 0.5);
+						float previous_distance = length(world - rt_previous_eye.xyz);
+						if (r.x >= 0.0 && r.z > 0.0 && previous_light < light_count &&
+							abs(r.w - previous_distance) <= previous_distance * 0.03 + 0.1) {
+							float w_previous = rt_light_weight(previous_light, world, normal);
+							float m_previous = min(r.z, 20.0);
+							float contribution = w_previous * r.y * m_previous;
+							if (contribution > 0.0) {
+								w_sum += contribution;
+								if (random2(p, 299u).x * w_sum < contribution) {
+									chosen = previous_light;
+									chosen_weight = w_previous;
+								}
+							}
+							m += m_previous;
+						}
+					}
+				}
+			}
+			float W = w_sum / (m * chosen_weight);
+			imageStore(reservoir_out, p, vec4(float(chosen), W, m, distance));
+
+			bool all_casters = all_everywhere || dynamic_lit;
+			vec3 to_light = rt_lights[chosen].position.xyz - origin;
+			float range = length(to_light) - 0.3;	// short of the lamp itself
+			float blocked = 0.0;
+			if (range > 0.05) {
+				vec3 direction = to_light / (range + 0.3);
+				bool baked = !all_casters && occluded_within(origin, direction, range, MASK_STATIC);	// already in the bake
+				if (!baked && occluded_within(origin, direction, range, all_casters ? RT_CASTS : MASK_DYNAMIC)) {
+					blocked = 1.0;
+				}
+			}
+			// Light lost / the surface's lighting; the rest (ambient, sun, lights not listed) is a
+			// constant floor, plus the sun's N.L where the engine lit it with the sun.
+			float other = 0.3 + ((sunlit && facing > 0.0) ? facing : 0.0);
+			float lost = chosen_weight * W * blocked;
+			shadow += local_strength * min(lost / (total + other), 1.0);
+		}
+	}
+	shadow = min(shadow, 0.95);
+
+	// Ambient occlusion: cosine-weighted rays; a hit at distance t occludes by 1 - t / radius.
+	float ao = 1.0;
+	if (pc.params.z > 0.0) {
+		vec3 t, b;
+		basis(normal, t, b);
+		float radius = pc.params.w;
+		float occlusion = 0.0;
+		for (int i = 0; i < AO_SAMPLES; ++i) {
+			vec2 r = random2(p, uint(64 + i));
+			float s = sqrt(r.x);
+			float angle = r.y * 6.2831853;
+			vec3 direction = normalize(t * (s * cos(angle)) + b * (s * sin(angle)) + normal * sqrt(max(1.0 - r.x, 0.0)));
+			rayQueryEXT query;
+			rayQueryInitializeEXT(query, scene, gl_RayFlagsNoneEXT, RT_CASTS, origin, 0.01, direction, radius);
+			RT_PROCEED(query)
+			if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+				occlusion += 1.0 - rayQueryGetIntersectionTEXT(query, true) / radius;
+			}
+		}
+		ao = 1.0 - pc.params.z * occlusion / float(AO_SAMPLES);
+	}
+	imageStore(result, p, vec4(shadow, ao, distance, 1.0));
+}

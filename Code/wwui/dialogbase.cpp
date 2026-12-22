@@ -1023,6 +1023,7 @@ DialogBaseClass::On_Key_Down (uint32 key_id, uint32 key_data)
 	//	Special case some of the keys
 	//
 	if (key_id == VK_ESCAPE) {
+		WWUI_Menu_Trace ("dialog %p closes on Escape (cancel)", (void *)this);
 		On_Command (IDCANCEL, 0, 0);
 		handled = true;
 	} else if (key_id == VK_TAB) {

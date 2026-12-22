@@ -514,7 +514,7 @@ void RingRenderObjClass::render_ring(RenderInfoClass & /*rinfo*/,const Vector3 &
 	DX8Wrapper::Set_Texture(0,RingTexture);
 	DX8Wrapper::Set_Material(RingMaterial);
 
-	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_SORTING,dynamic_fvf_type,static_cast<unsigned short>(ring.Vertex_ct));
+	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_SORTING,dynamic_fvf_type,static_cast<unsigned int>(ring.Vertex_ct));
 	{
 		DynamicVBAccessClass::WriteLockClass Lock(&vb);
 		VertexFormatXYZNDUV2 *fva = Lock.Get_Formatted_Vertex_Array();
@@ -549,10 +549,10 @@ void RingRenderObjClass::render_ring(RenderInfoClass & /*rinfo*/,const Vector3 &
 		}
 	}
 
-	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_SORTING,static_cast<unsigned short>(ring.face_ct*3));
+	DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_SORTING,static_cast<unsigned int>(ring.face_ct*3));
 	{
 		DynamicIBAccessClass::WriteLockClass Lock(&ib);
-		unsigned short *mem=Lock.Get_Index_Array();
+		unsigned int *mem=Lock.Get_Index_Array();
 		for (int i=0; i<ring.face_ct; i++)
 		{
 			mem[3*i]=ring.tri_poly[i].I;
@@ -565,7 +565,7 @@ void RingRenderObjClass::render_ring(RenderInfoClass & /*rinfo*/,const Vector3 &
 	DX8Wrapper::Set_Index_Buffer(ib,0);
 
 #if (STATIC_SORT_RINGS)
-	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned short>(ring.face_ct),0,static_cast<unsigned short>(ring.Vertex_ct));
+	DX8Wrapper::Draw_Triangles(0,static_cast<unsigned int>(ring.face_ct),0,static_cast<unsigned int>(ring.Vertex_ct));
 #else
 	SortingRendererClass::Insert_Triangles(
 		Get_Bounding_Sphere(),
@@ -1459,9 +1459,9 @@ void RingMeshClass::Generate(float radius, int slices)
 	//	Make the triangle strip...
 	//
 	for (index = 0; index < face_ct; index ++) {
-		tri_poly[index].I = static_cast<unsigned short>(index);
-		tri_poly[index].J = static_cast<unsigned short>(index+1);
-		tri_poly[index].K = static_cast<unsigned short>(index+2);
+		tri_poly[index].I = static_cast<unsigned int>(index);
+		tri_poly[index].J = static_cast<unsigned int>(index+1);
+		tri_poly[index].K = static_cast<unsigned int>(index+2);
 	}
 
 	return ;

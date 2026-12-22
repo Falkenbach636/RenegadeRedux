@@ -228,6 +228,7 @@ void	CombatGameModeClass::Combat_Keyboard( void )
 		}
 	}
 	if ( to_menu ) {
+		  WWUI_Menu_Trace( "game: menu toggle (Escape) -> encyclopedia, focus %d", int(GameInFocus) );
 		  Combat_To_Menu( RenegadeDialogMgrClass::LOC_ENCYCLOPEDIA );
 	}
 

@@ -50,12 +50,15 @@
 #include "win.h"
 //#include "systimer.h"		// for timegettime
 #include "systimer.h"
+#include <chrono>
+#include <thread>
 
 
 /*
 **
 */
 int			TimeManager::FrameTicks = 0;
+int			TimeManager::FixedFrameTicks = -1;
 int			TimeManager::RealFrameTicks = 0;
 int			TimeManager::LastTicks = 0;
 float			TimeManager::TimeScale = 1.0f;
@@ -162,8 +165,51 @@ void TimeManager::Reset(void)
 /*
 **
 */
+/*
+** OpenW3D: frame pacing. The game's clock counts whole milliseconds, so at high refresh rates frame times
+** alternate between neighbouring values (6 / 7 ms at 144 Hz: about 8% judder in every animation and
+** camera move). Frame time now comes from the high-resolution clock; the fraction of a millisecond
+** carries over to the next frame, so the integer tick totals still follow real time. Fixed stepping
+** (render captures), pausing and single stepping keep their exact values.
+** MaxFps (Set_Max_Fps, --max-fps): a frame limiter at the start of the frame (sleep, then spin).
+*/
+static double PreciseCarryMs = 0.0;
+static float MaxFps = 0.0f;
+
+void	TimeManager::Set_Max_Fps( float fps )
+{
+	MaxFps = fps > 0.0f ? fps : 0.0f;
+}
+
+static double Precise_Frame_Ms( void )
+{
+	using clock = std::chrono::steady_clock;
+	static clock::time_point last = clock::now();
+	if ( MaxFps > 0.0f ) {
+		const clock::time_point deadline = last + std::chrono::duration_cast<clock::duration>( std::chrono::duration<double>( 1.0 / MaxFps ) );
+		for (;;) {
+			const clock::time_point now = clock::now();
+			if ( now >= deadline ) {
+				break;
+			}
+			const double left_ms = std::chrono::duration<double, std::milli>( deadline - now ).count();
+			if ( left_ms > 2.0 ) {
+				std::this_thread::sleep_for( std::chrono::milliseconds( int( left_ms - 1.5 ) ) );
+			} else {
+				std::this_thread::yield();
+			}
+		}
+	}
+	const clock::time_point now = clock::now();
+	const double ms = std::chrono::duration<double, std::milli>( now - last ).count();
+	last = now;
+	return ms;
+}
+
 void	TimeManager::Update_Frame_Time()
 {
+	const double precise_ms = Precise_Frame_Ms();
+	bool natural = true;		// real time drives this frame (no fixed step, pause, ...)
 	int	ticks = SystemTicks();
 	if ( LastTicks == 0) {		// sync first time
 		LastTicks = ticks;
@@ -177,6 +223,7 @@ void	TimeManager::Update_Frame_Time()
 
 	if ( WW3D::Get_Movie_Capture_Frame_Rate() != 0.0f ) {
 		FrameTicks = int(TICKS_PER_SECOND / WW3D::Get_Movie_Capture_Frame_Rate());
+		natural = false;
 	}
 
 #if	TIME_STABILIZING_TECHNOLOGY_ENABLED
@@ -205,6 +252,7 @@ void	TimeManager::Update_Frame_Time()
 //		Wait_Seconds( 0.2 );
 
 		FrameTicks = 0;
+		natural = false;
 		if ( Input::Get_State( INPUT_FUNCTION_DEBUG_SINGLE_STEP_STEP ) ) {
 			Debug_Say(( "Single_Step STEP!!\n" ));
 			FrameTicks = TICKS_PER_SECOND / 15;
@@ -214,15 +262,35 @@ void	TimeManager::Update_Frame_Time()
 
 	if ( COMBAT_CAMERA && COMBAT_CAMERA->Is_Snap_Shot_Mode() ) {
 		FrameTicks = 0;
+		natural = false;
+	}
+
+	if ( FixedFrameTicks >= 0 ) {
+		// Deterministic stepping (render capture): wall-clock time is replaced as well, so
+		// real-time driven state such as the match clock advances identically on every run.
+		FrameTicks = FixedFrameTicks;
+		RealFrameTicks = FixedFrameTicks;
+		natural = false;
 	}
 
 	if ( CombatManager::Is_Game_Paused() ) {
 		FrameTicks = 0;
+		natural = false;
 	}
 
-	FrameTicks = int(FrameTicks * TimeScale);
-	FrameSeconds=(float)FrameTicks / TICKS_PER_SECOND;
-	RealFrameSeconds=(float)RealFrameTicks / TICKS_PER_SECOND;
+	if ( natural ) {
+		const double capped_ms = std::min( precise_ms, double( TICKS_PER_SECOND / SLOWEST_FPS ) );
+		const double scaled_ms = capped_ms * TimeScale + PreciseCarryMs;
+		FrameTicks = int( scaled_ms );
+		PreciseCarryMs = scaled_ms - FrameTicks;
+		FrameSeconds = float( capped_ms * TimeScale / 1000.0 );
+		RealFrameSeconds = float( precise_ms / 1000.0 );
+	} else {
+		PreciseCarryMs = 0.0;
+		FrameTicks = int(FrameTicks * TimeScale);
+		FrameSeconds=(float)FrameTicks / TICKS_PER_SECOND;
+		RealFrameSeconds=(float)RealFrameTicks / TICKS_PER_SECOND;
+	}
 
 	WW3D::Sync( WW3D::Get_Sync_Time() + FrameTicks );
 

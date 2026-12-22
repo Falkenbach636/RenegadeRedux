@@ -559,6 +559,7 @@ AudibleSoundClass::Pause (void)
 		//
 		//	Get rid of our play-handle (this will stop the sound)
 		//
+		m_PausedWithHandle = (m_SoundHandle != nullptr);
 		Free_Miles_Handle ();
 
 		//
@@ -592,9 +593,14 @@ AudibleSoundClass::Resume (void)
 		m_Timestamp = TIMEGETTIME () - m_CurrentPosition;
 
 		//
-		// Ensure we have a play handle...
+		// Ensure we have a play handle... (OpenW3D: only if it had one when paused. A level's
+		// inaudible sounds, culled by distance, have none; giving every one of them a handle on
+		// resume used up all 2D and 3D handles, so after a menu no new sound could play.
+		// The sound scene hands out handles again as sounds come into range.)
 		//
-		Allocate_Miles_Handle ();
+		if (m_PausedWithHandle) {
+			Allocate_Miles_Handle ();
+		}
 
 		//
 		// If we have a valid handle, then start playing the sample

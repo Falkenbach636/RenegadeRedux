@@ -1,0 +1,613 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Volumetric smoke (vk_smoke.cpp, --volumetric-smoke / OPENW3D_SMOKE). The alpha-blended particles of
+// smoke and dust emitters arrive as spheres (centre, radius, colour, opacity) instead of sprites; this
+// pass renders them as a participating medium. Two dispatches of the same shader:
+//
+//   prepass (params.x < 0): one thread per particle. The light reaching its centre, relative to an
+//     unshadowed sunlit spot (the look the effects were authored for, as the lit particles):
+//       sun   3 shadow rays against the scene (soft) x the transmittance of the other particles
+//             towards the sun (self-shadowing of the plume),
+//       rest  sky (global ambient) dimmed by the particles above it + the level's lights (light grid)
+//             + dynamic lights (muzzle flashes, explosions).
+//     Also its peak extinction: what makes a ray through its centre as opaque as the sprite was.
+//   main pass: per pixel the view ray is tested against the particles (loaded in chunks into shared
+//     memory), up to MAX_HITS intervals are kept, and the union of the intervals (cut at the scene's
+//     depth) is marched in STEPS jittered samples. Density = sum of the particles' smooth spherical
+//     profiles eroded by a drifting world-space noise field (billowing, wispy edges); colour = their
+//     density-weighted vertex colour x ALBEDO, lit by their prepass light, the sun part attenuated by
+//     a second density sample towards the sun (self-shadowed detail). Result = scene x transmittance
+//     + in-scatter, written to the output (copied over the world image).
+//
+// The particle buffer (device address in params.zw): a header (info: time, density scale, albedo, sun
+// anisotropy; ambient rgb) and SmokeParticle per particle, written by the host each frame.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int STEPS = 32;		// march samples per pixel
+layout(constant_id = 2) const int FIRE = 0;		// fire particles may come (fire.glsl), heat shimmer
+layout(constant_id = 1) const int DEBUG = 0;		// OPENW3D_SMOKE_DEBUG: 1 sun light, 2 sky + lamps, 3 noise
+const int MAX_HITS = 16;
+const int CHUNK = 64;
+const float SHADOW_STEP = 1.5;		// metres towards the sun for the self-shadow sample
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 4) uniform sampler2D half_march;		// third run (params.y = 2): the half resolution march
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid
+	vec4 params;		// x = particle count (negative: prepass), y = 0 march every pixel, 1 one in four (written to the top left
+						// quarter: in-scatter, transmittance), 2 spread those over the picture; z / w = particle buffer address (uint bits)
+} pc;
+
+struct SmokeParticle
+{
+	vec4 sphere;		// centre (world), radius
+	vec4 color;			// vertex colour, opacity
+	vec4 sun_light;		// prepass: sun light rgb (relative), w = peak extinction per metre
+	vec4 light;			// prepass: sky + lamps + flashes rgb (relative); w = glow (from the host)
+	vec4 fire;			// from the host: 0 smoke, 1 fireball, 2 flame, 3 jet; seed; scale (m); 1 = a ball without soot
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer SmokeRef
+{
+	vec4 info;			// x = time (s), y = density scale, z = albedo, w = sun anisotropy
+	vec4 ambient;		// rgb global ambient (sky)
+	vec4 shape;			// x = noise frequency (per metre), y = coverage scale, z = erosion, w = billow contrast
+	vec4 fire;			// x = game time (s), y = strength of the heat shimmer, z, w = address of the noise table (uint bits)
+	SmokeParticle particles[];
+};
+
+const float PI = 3.14159265;
+
+shared vec4 s_sphere[CHUNK];
+shared vec3 s_fire[CHUNK];		// kind, heat, scale
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+float march_offset(ivec2 p)
+{
+	vec2 q = vec2(p) + 5.588238 * mod(pc.eye.w, 64.0);
+	return fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
+}
+
+float hash3(ivec3 c)
+{
+	return float(hash(uint(c.x) * 73856093u ^ hash(uint(c.y) * 19349663u ^ hash(uint(c.z) * 83492791u))) & 0xFFFFu) / 65535.0;
+}
+
+// With FIRE the same noise comes from a table (vk_fire.cpp): the eight corners of each cell of a 32^3 lattice, a byte each.
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer NoiseRef { uvec2 cells[]; };
+uvec2 g_noise = uvec2(0u);		// its address
+
+float value_noise(vec3 p)
+{
+	ivec3 i = ivec3(floor(p));
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	if (FIRE != 0) {
+		ivec3 c = i & 31;
+		uvec2 corners = NoiseRef(g_noise).cells[(c.z * 32 + c.y) * 32 + c.x];
+		vec4 xy = mix(unpackUnorm4x8(corners.x), unpackUnorm4x8(corners.y), f.z);
+		vec2 x = mix(xy.xz, xy.yw, f.x);
+		return mix(x.x, x.y, f.y);
+	}
+	float a = mix(hash3(i), hash3(i + ivec3(1, 0, 0)), f.x);
+	float b = mix(hash3(i + ivec3(0, 1, 0)), hash3(i + ivec3(1, 1, 0)), f.x);
+	float c = mix(hash3(i + ivec3(0, 0, 1)), hash3(i + ivec3(1, 0, 1)), f.x);
+	float d = mix(hash3(i + ivec3(0, 1, 1)), hash3(i + ivec3(1, 1, 1)), f.x);
+	return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+
+#include "fire.glsl"
+
+// Billowing noise field in world space (W3D is Z-up), rising and slowly turning with time; ~0..1.
+float smoke_noise(vec3 x, float time, float frequency)
+{
+	vec3 q = x * frequency + vec3(0.13 * time, -0.07 * time, -0.45 * time);
+	float n = 0.55 * value_noise(q);
+	q = q * 2.03 + vec3(-0.21 * time, 0.17 * time, -0.3 * time);
+	n += 0.30 * value_noise(q);
+	q = q * 2.11;
+	n += 0.15 * value_noise(q);
+	return n;
+}
+
+// A particle's smooth spherical field at squared normalised radius r2: 1 at the centre, 0 at the edge.
+float falloff(float r2)
+{
+	float f = 1.0 - r2;
+	return f > 0.0 ? f * f : 0.0;
+}
+
+// Density (0..~1.3 x the peak) from the plume's coverage (summed opacity-weighted fields) and the noise:
+// thin coverage is eroded to wisps, thick coverage keeps a varying core.
+float density_shape(float coverage, float n, vec4 shape)
+{
+	float c = 1.0 - exp(-coverage * shape.y);	// 0 outside .. 1 deep inside the plume
+	float eroded = clamp((c - (1.0 - n) * shape.z) / 0.2, 0.0, 1.0);
+	return eroded * mix(1.0, 2.0 * n, shape.w);
+}
+
+bool blocked(vec3 origin, vec3 direction, float range)
+{
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, RT_CASTS, origin, 0.05, direction, range);
+	RT_PROCEED(q)
+	return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// Optical depth of the other particles along a ray from 'origin' (their mean density over a chord is
+// about half the peak).
+float column(SmokeRef smoke, int count, int self, vec3 origin, vec3 dir)
+{
+	float tau = 0.0;
+	for (int j = 0; j < count; ++j) {
+		if (j == self) {
+			continue;
+		}
+		vec4 s = smoke.particles[j].sphere;
+		vec3 oc = origin - s.xyz;
+		float b = dot(oc, dir);
+		float c = dot(oc, oc) - s.w * s.w;
+		float disc = b * b - c;
+		if (disc <= 0.0) {
+			continue;
+		}
+		float h = sqrt(disc);
+		float t1 = -b + h;
+		if (t1 <= 0.0) {
+			continue;
+		}
+		float t0 = max(-b - h, 0.0);
+		float a = smoke.particles[j].color.a;
+		float peak = smoke.info.y * -log(1.0 - min(a, 0.97)) / (1.07 * s.w);
+		tau += 0.5 * peak * (t1 - t0);
+	}
+	return tau;
+}
+
+float luma(vec3 c)
+{
+	return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+void prepass(SmokeRef smoke, int count)
+{
+	int i = int(gl_GlobalInvocationID.y) * int(pc.render.x) + int(gl_GlobalInvocationID.x);
+	if (gl_GlobalInvocationID.x >= uint(pc.render.x) || i >= count) {
+		return;
+	}
+	vec4 s = smoke.particles[i].sphere;
+	vec3 c = s.xyz;
+	float radius = s.w;
+	float a = smoke.particles[i].color.a;
+	float peak = smoke.info.y * -log(1.0 - min(a, 0.97)) / (1.07 * radius);
+
+	vec3 sky = smoke.ambient.rgb;
+	bool sun_on = pc.sun.w > 0.5;
+	vec3 reference = sky + (sun_on ? rt_sun_color.rgb : vec3(0.0));
+	float ref = max(luma(reference), 0.05);
+
+	vec3 sun_light = vec3(0.0);
+	if (sun_on) {
+		vec3 t = normalize(abs(pc.sun.z) < 0.9 ? cross(pc.sun.xyz, vec3(0, 0, 1)) : cross(pc.sun.xyz, vec3(1, 0, 0)));
+		vec3 b = cross(pc.sun.xyz, t);
+		float visible = 0.0;
+		const vec2 offsets[3] = vec2[3](vec2(0.0, 0.0), vec2(0.45, 0.25), vec2(-0.4, -0.3));
+		for (int k = 0; k < 3; ++k) {
+			vec3 o = c + (t * offsets[k].x + b * offsets[k].y) * radius;
+			visible += blocked(o, pc.sun.xyz, 10000.0) ? 0.0 : 1.0;
+		}
+		visible /= 3.0;
+		float tau = column(smoke, count, i, c, pc.sun.xyz);
+		// The march shadows the puffs itself (a sample towards the sun): this only darkens the far side
+		// of a thick plume as a whole.
+		sun_light = rt_sun_color.rgb * visible * mix(0.45, 1.0, exp(-0.25 * tau));
+	}
+
+	// Fire lights the smoke around it.
+	vec3 glow = vec3(0.0);
+	if (FIRE != 0) {
+		for (int j = 0; j < count; ++j) {
+			vec4 fire = smoke.particles[j].fire;
+			if (fire.x > 0.5 && fire.x < 3.5 && j != i) {
+				vec4 f = smoke.particles[j].sphere;
+				float heat = smoke.particles[j].color.a;
+				vec3 to_fire = f.xyz - c;
+				glow += fire_color(heat * 0.75) * heat * (f.w * f.w / (dot(to_fire, to_fire) + f.w * f.w));
+			}
+		}
+		glow = min(glow * 0.30, vec3(0.9));
+	}
+
+	// Sky from above, dimmed by the particles over this one.
+	vec3 light = sky * mix(0.5, 1.0, exp(-0.25 * column(smoke, count, i, c, vec3(0.0, 0.0, 1.0))));
+	uint first, last;
+	rt_light_cell(c, first, last);
+	for (uint e = first; e < last; ++e) {
+		RtLight l = rt_lights[rt_light_grid[e]];
+		vec3 to_light = l.position.xyz - c;
+		float d = length(to_light);
+		if (d >= l.color.w) {
+			continue;
+		}
+		float atten = clamp((l.color.w - d) / max(l.color.w - l.position.w, 1e-3), 0.0, 1.0);
+		if (l.spot.w > -1.5) {
+			atten *= clamp((dot(l.spot.xyz, -to_light / max(d, 1e-3)) - l.spot.w) / max(1.0 - l.spot.w, 1e-3), 0.0, 1.0);
+		}
+		light += l.color.rgb * atten;
+	}
+	// As the lit particles: sun, sky and lamps change the brightness only (the effects' authored colours
+	// stay, e.g. white steam under an orange sun); dynamic lights (blasts) add their own colour.
+	vec3 flash = vec3(0.0);
+	int dynamic_first = int(rt_lights_header.x);
+	int dynamic_count = int(rt_previous_eye.w);
+	for (int k = 0; k < dynamic_count; ++k) {
+		RtLight l = rt_lights[dynamic_first + k];
+		float d = length(l.position.xyz - c);
+		if (d < l.color.w) {
+			flash += l.color.rgb * clamp((l.color.w - d) / max(l.color.w - l.position.w, 1e-3), 0.0, 1.0);
+		}
+	}
+	// (With FIRE no brighter than lit particles get: near a lamp at night smoke was a white blot.)
+	smoke.particles[i].sun_light = vec4(vec3(min(luma(sun_light) / ref, FIRE != 0 ? 1.5 : 3.0)), peak);
+	// The smoke of explosions (a little glow) is as dark as the place: bright haze in the night otherwise.
+	float place = FIRE != 0 && smoke.particles[i].light.w > 0.1 && smoke.particles[i].light.w < 0.5 ? mix(0.25, 1.0, min(ref, 1.0)) : 1.0;
+	smoke.particles[i].sun_light.rgb *= place;
+	smoke.particles[i].light = vec4(place * (FIRE != 0 ? min(vec3(min(luma(light) / ref, 1.4)) + min(flash / ref, vec3(0.6)) + glow, vec3(1.8)) :
+		min(vec3(luma(light) / ref) + flash / ref, vec3(3.0))), smoke.particles[i].light.w);
+	if (FIRE != 0 && smoke.particles[i].light.w > 0.1 && smoke.particles[i].light.w < 0.5) {
+		// Its colour is near white: lit fully by the fire beside it, it would fill the view with white close by.
+		smoke.particles[i].sun_light.rgb *= 0.6;
+		smoke.particles[i].light.rgb = min(smoke.particles[i].light.rgb * 0.6, vec3(0.50, 0.38, 0.30));
+	}
+}
+
+float phase_hg(float cos_theta, float g)
+{
+	float g2 = g * g;
+	float denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+	return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// The scene seen through hot air: rising waves bend the view by a few pixels. Only what lies behind the heat moves
+// (not the weapon or a wall in front of it).
+vec3 shimmer(ivec2 p, vec3 view_dir, float haze, float at, float size, float time, float strength, vec3 color)
+{
+	vec3 x = pc.eye.xyz + view_dir * at;
+	float f = 4.2 / sqrt(max(size, 0.25));
+	vec3 q = x * f - vec3(0.0, 0.0, time * 2.4 * f);
+	vec2 wave = vec2(value_noise(q), value_noise(q + 41.3)) - 0.5;
+	wave += 0.5 * (vec2(value_noise(q * 2.3 + 7.7), value_noise(q * 2.3 + 19.1)) - 0.5);
+	float pixels = pc.render.y * strength * 0.030 * min(sqrt(size), 1.6) / max(at, 4.0);		// (about 3 cm at the fire)
+	vec2 to = vec2(p) + wave * 2.0 * min(pixels, pc.render.y * 0.008) * min(haze, 1.0) * smoothstep(0.5, 3.0, at);
+	to = clamp(to, vec2(0.0), pc.render.xy - 1.001);
+	ivec2 i = ivec2(to);
+	vec2 w = to - vec2(i);
+	vec3 sum = vec3(0.0);
+	for (int k = 0; k < 4; ++k) {
+		ivec2 c = i + ivec2(k & 1, k >> 1);
+		float depth = texelFetch(scene_depth, c, 0).r;
+		if (depth < 1.0 && length(world_at(vec2(c), depth) - pc.eye.xyz) < max(at * 0.95, 1.5)) {
+			return color;
+		}
+		sum += texelFetch(scene_color, c, 0).rgb * (((k & 1) != 0 ? w.x : 1.0 - w.x) * ((k >> 1) != 0 ? w.y : 1.0 - w.y));
+	}
+	return sum;
+}
+
+void main()
+{
+	SmokeRef smoke = SmokeRef(uvec2(floatBitsToUint(pc.params.z), floatBitsToUint(pc.params.w)));
+	int count = int(abs(pc.params.x));
+	g_noise = floatBitsToUint(smoke.fire.zw);
+	if (pc.params.x < 0.0) {
+		prepass(smoke, count);
+		return;
+	}
+
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	bool inside = p.x < int(pc.render.x) && p.y < int(pc.render.y);
+	ivec2 pc_p = min(p, ivec2(pc.render.xy) - 1);
+	int mode = FIRE != 0 ? int(pc.params.y + 0.5) : 0;
+	ivec2 half_size = ivec2(pc.render.xy) / 2;
+	ivec2 half_offset = ivec2(int(pc.eye.w) & 1, (int(pc.eye.w) >> 1) & 1);
+	if (mode == 1) {
+		if (any(greaterThanEqual(ivec2(gl_WorkGroupID.xy) * 8, half_size))) {
+			return;
+		}
+		inside = all(lessThan(p, half_size));
+		pc_p = min(p * 2 + half_offset, ivec2(pc.render.xy) - 1);
+	}
+	float depth = texelFetch(scene_depth, pc_p, 0).r;
+	vec3 view_dir;
+	float distance;
+	if (depth >= 1.0) {
+		view_dir = normalize(world_at(vec2(pc_p), 0.5) - pc.eye.xyz);
+		distance = 5000.0;
+	} else {
+		vec3 world = world_at(vec2(pc_p), depth);
+		distance = length(world - pc.eye.xyz);
+		view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+	}
+
+	// The particles the ray passes through (nearest MAX_HITS), from shared-memory chunks.
+	int hit_index[MAX_HITS];
+	float hit_t0[MAX_HITS];
+	float hit_t1[MAX_HITS];
+	bool hit_fire[MAX_HITS];
+	int hits = 0;
+	float haze = 0.0, haze_at = 1e6, haze_size = 0.0;
+	uint local = gl_LocalInvocationIndex;
+	for (int base = 0; base < count; base += CHUNK) {
+		barrier();
+		if (base + int(local) < count) {
+			s_sphere[local] = smoke.particles[base + int(local)].sphere;
+			if (FIRE != 0) {
+				s_fire[local] = vec3(smoke.particles[base + int(local)].fire.x, smoke.particles[base + int(local)].color.a,
+					smoke.particles[base + int(local)].fire.z);
+			}
+		}
+		barrier();
+		int n = min(CHUNK, count - base);
+		for (int k = 0; k < n; ++k) {
+			vec4 s = s_sphere[k];
+			vec3 oc = pc.eye.xyz - s.xyz;
+			float b = dot(oc, view_dir);
+			if (FIRE != 0 && s_fire[k].x > 0.5 && s_fire[k].x < 3.5) {
+				// The hot air above and around it.
+				vec3 oh = oc - vec3(0.0, 0.0, 0.9 * s.w);
+				float bh = dot(oh, view_dir), rh = 1.9 * s.w;
+				float cross2 = (dot(oh, oh) - bh * bh) / (rh * rh);
+				if (cross2 < 1.0 && -bh > 0.0 && -bh < distance) {
+					haze += (1.0 - cross2) * (1.0 - cross2) * min(s_fire[k].y * 1.6, 1.0);
+					haze_at = min(haze_at, -bh);
+					haze_size = max(haze_size, s_fire[k].z);
+				}
+			}
+			float c = dot(oc, oc) - s.w * s.w;
+			float disc = b * b - c;
+			if (disc <= 0.0) {
+				continue;
+			}
+			float h = sqrt(disc);
+			float t0 = max(-b - h, 0.0);
+			float t1 = min(-b + h, distance);
+			if (t1 <= t0) {
+				continue;
+			}
+			// Insert by entry distance; when full the farthest falls off.
+			int at = hits < MAX_HITS ? hits : MAX_HITS - 1;
+			if (hits == MAX_HITS && t0 >= hit_t0[MAX_HITS - 1]) {
+				continue;
+			}
+			while (at > 0 && hit_t0[at - 1] > t0) {
+				hit_index[at] = hit_index[at - 1];
+				hit_t0[at] = hit_t0[at - 1];
+				hit_t1[at] = hit_t1[at - 1];
+				hit_fire[at] = hit_fire[at - 1];
+				--at;
+			}
+			hit_index[at] = base + k;
+			hit_t0[at] = t0;
+			hit_t1[at] = t1;
+			hit_fire[at] = FIRE != 0 && s_fire[k].x > 0.5;
+			hits = min(hits + 1, MAX_HITS);
+		}
+	}
+	if (!inside) {
+		return;
+	}
+	if (mode == 1 && hits == 0) {
+		imageStore(result, p, vec4(0.0, 0.0, 0.0, 1.0));
+		return;
+	}
+	vec4 color = texelFetch(scene_color, p, 0);
+	if (mode != 1 && FIRE != 0 && haze > 0.01) {
+		color.rgb = shimmer(p, view_dir, haze, haze_at, haze_size, smoke.fire.x, smoke.fire.y, color.rgb);
+	}
+	if (hits == 0) {
+		imageStore(result, p, color);
+		return;
+	}
+	if (mode == 2) {
+		// Between the four nearest samples, those at another depth left out.
+		vec2 at = (vec2(p) - vec2(half_offset)) * 0.5;
+		ivec2 base = ivec2(floor(at));
+		vec2 f = at - vec2(base);
+		vec4 sum = vec4(0.0);
+		float weight = 0.0;
+		for (int k = 0; k < 4; ++k) {
+			ivec2 q = clamp(base + ivec2(k & 1, k >> 1), ivec2(0), half_size - 1);
+			float d = texelFetch(scene_depth, min(q * 2 + half_offset, ivec2(pc.render.xy) - 1), 0).r;
+			float there = d >= 1.0 ? 5000.0 : length(world_at(vec2(q * 2 + half_offset), d) - pc.eye.xyz);
+			float w = (((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y) + 0.01) /
+				(0.02 + abs(there - distance) / max(min(there, distance), 0.1));
+			sum += texelFetch(half_march, q, 0) * w;
+			weight += w;
+		}
+		sum /= max(weight, 1e-6);
+		imageStore(result, p, vec4(color.rgb * sum.a + sum.rgb, color.a));
+		return;
+	}
+
+	float t_start = hit_t0[0];
+	float t_end = 0.0;
+	for (int h = 0; h < hits; ++h) {
+		t_end = max(t_end, hit_t1[h]);
+	}
+	float time = smoke.info.x;
+	float albedo = smoke.info.z;
+	vec4 shape = smoke.shape;
+	bool sun_on = pc.sun.w > 0.5;
+	float sun_phase = sun_on ? mix(1.0, 4.0 * PI * phase_hg(dot(view_dir, pc.sun.xyz), smoke.info.w), 0.6) : 0.0;
+	int steps = clamp(mode == 1 ? STEPS + STEPS / 2 : STEPS, 4, 96);
+	float dt = (t_end - t_start) / float(steps);
+	float jitter = march_offset(p);
+	float transmittance = 1.0;
+	vec3 inscatter = vec3(0.0);
+	float ground = clamp(luma(smoke.ambient.rgb + (sun_on ? rt_sun_color.rgb : vec3(0.0))), 0.05, 1.0);
+	for (int k = 0; k < steps; ++k) {
+		float t = t_start + (float(k) + jitter) * dt;
+		vec3 x = pc.eye.xyz + view_dir * t;
+		// The particles' smooth spherical fields: their sum is the plume's coverage, their weighted mean
+		// its peak extinction, colour and light.
+		float coverage = 0.0;
+		float peak = 0.0;
+		vec3 tint = vec3(0.0);
+		vec3 sun_light = vec3(0.0);
+		vec3 light = vec3(0.0);
+		float glow = 0.0;
+		vec3 facing_dir = vec3(0.0);
+		float coverage_sun = 0.0;
+		float fire_sigma = 0.0;
+		bool fresh = true;
+		vec3 fire_light = vec3(0.0);
+		vec3 soot = vec3(0.0);
+		vec3 xs = x + pc.sun.xyz * SHADOW_STEP;
+		for (int h = 0; h < hits; ++h) {
+			if (FIRE != 0 && (hit_fire[h] || !sun_on) && (t < hit_t0[h] || t > hit_t1[h])) {
+				continue;
+			}
+			int at = hit_index[h];
+			vec4 sphere = smoke.particles[at].sphere;
+			if (FIRE != 0 && hit_fire[h]) {
+				float s, temperature;
+				vec3 jet_light = vec3(0.0);
+				float sooty = 0.0;
+				if (smoke.particles[at].fire.x > 3.5) {
+					dust(x, sphere, smoke.particles[at].color.a, smoke.particles[at].fire, smoke.fire.x, s);
+					// Like the ground around it: the light there itself, not relative to a sunlit spot.
+					vec3 there = smoke.particles[at].sun_light.rgb + smoke.particles[at].light.rgb;
+					jet_light = smoke.particles[at].color.rgb * min(mix(vec3(luma(there)), there, 0.35), vec3(0.9)) * ground;
+					temperature = 0.0;
+				} else if (smoke.particles[at].fire.x > 2.5) {
+					jet(x, sphere, smoke.particles[at].color.rgb, smoke.particles[at].fire, smoke.fire.x, s, jet_light);
+					temperature = 0.0;
+				} else if (smoke.particles[at].fire.x > 1.5) {
+					flame(x, sphere, smoke.particles[at].color.a, smoke.particles[at].fire, smoke.fire.x, fresh, s, temperature);
+					fresh = false;
+				} else {
+					fireball(x, sphere, smoke.particles[at].color.a, smoke.particles[at].fire, smoke.fire.x, s, temperature);
+					sooty = 1.0 - smoothstep(0.1, 0.5, temperature);
+				}
+				// Never a wall in front of the eye: thin near it, and thinner still when the eye is inside.
+				float to_eye = length(sphere.xyz - pc.eye.xyz);
+				to_eye = min(to_eye / sphere.w, to_eye / 1.5);
+				float clear = smoothstep(0.45, 2.0, to_eye);
+				s *= mix(0.07, 1.0, clear) * smoothstep(0.0, 1.0, t / (0.3 + 0.6 * min(sphere.w, 3.0)));
+				fire_sigma += s;
+				soot += s * sooty * (smoke.particles[at].sun_light.rgb + smoke.particles[at].light.rgb);
+				// Nor does the white core dazzle there: it is for explosions seen from outside.
+				float near = 1.0 - smoothstep(1.2, 4.0, to_eye);
+				fire_light += s * (smoke.particles[at].fire.x > 2.5 ? jet_light : fire_color(min(temperature, 1.7 - 0.9 * near)) * (1.0 - 0.25 * near));
+				continue;
+			}
+			vec3 d = (x - sphere.xyz) / sphere.w;
+			float w = falloff(dot(d, d));
+			if (sun_on) {
+				vec3 ds = (xs - sphere.xyz) / sphere.w;
+				coverage_sun += falloff(dot(ds, ds)) * smoke.particles[at].color.a;
+			}
+			if (w <= 0.0) {
+				continue;
+			}
+			float wa = w * smoke.particles[at].color.a;
+			coverage += wa;
+			peak += w * smoke.particles[at].sun_light.w;		// extinction adds up where particles overlap (as stacked sprites)
+			tint += wa * smoke.particles[at].color.rgb;
+			sun_light += wa * smoke.particles[at].sun_light.rgb;
+			light += wa * smoke.particles[at].light.rgb;
+			glow += wa * smoke.particles[at].light.w;
+			facing_dir += wa * d;
+		}
+		vec3 fire_radiance = FIRE != 0 && fire_sigma > 1e-5 ? (fire_light + soot * ground * vec3(0.085, 0.072, 0.062)) / fire_sigma : vec3(0.0);
+		if (coverage <= 1e-4) {
+			if (FIRE != 0 && fire_sigma > 1e-5) {
+				float absorbed = 1.0 - exp(-fire_sigma * dt);
+				inscatter += transmittance * absorbed * fire_radiance;
+				transmittance *= 1.0 - absorbed;
+				if (transmittance < 0.01) {
+					break;
+				}
+			}
+			continue;
+		}
+		float inv = 1.0 / coverage;
+		// Billows: the noise erodes the combined field (wispy where it is thin) and varies the core.
+		float n = smoke_noise(x, time, shape.x);
+		float sigma = peak * density_shape(coverage, n, shape);
+		if (sigma + fire_sigma <= 1e-5) {
+			continue;
+		}
+		// Self-shadowing towards the sun: the plume's own density a step that way.
+		float shadow = 1.0;
+		float multi = 0.0;
+		if (sun_on) {
+			float sigma_sun = peak * density_shape(coverage_sun, smoke_noise(xs, time, shape.x), shape);
+			// Multiple scattering: light-coloured smoke is lit deep inside, not only on its sun side
+			// (single scattering would leave white steam grey); dark smoke keeps more contrast.
+			float tau = sigma_sun * SHADOW_STEP * 2.0;
+			multi = 0.25 + 0.45 * clamp(luma(tint * inv), 0.0, 1.0);
+			shadow = mix(exp(-tau), exp(-0.15 * tau), multi);
+		}
+		// Rounder shading: the sun side of the puffs brighter, their far side darker; sky light mostly
+		// from above. Denser noise (the billows' outer surfaces) catches a little more light.
+		vec3 outward = normalize(facing_dir + vec3(0.0, 0.0, 1e-5));
+		float facing = sun_on ? 0.5 + 0.7 * clamp(dot(outward, pc.sun.xyz), -1.0, 1.0) : 1.0;
+		float sky_facing = 0.65 + 0.5 * outward.z;
+		// Very dark smoke colours are lifted a little: a volume shows its shading only when it has some albedo.
+		vec3 surface = pow(max(tint * inv, vec3(0.0)), vec3(0.6)) * albedo * mix(1.0, 0.4 + 1.2 * n, shape.w);
+		vec3 radiance = surface * (light * inv * sky_facing + sun_light * inv * sun_phase * shadow * mix(1.0, facing, 1.0 - multi));
+		// Smoke that was drawn with the "screen" blend only brightened the scene: keep it at least unlit white.
+		radiance = max(radiance, surface * glow * inv);
+		if (DEBUG == 1) {
+			radiance = sun_light * inv * shadow * facing * 0.5;
+		} else if (DEBUG == 2) {
+			radiance = light * inv * sky_facing * 0.5;
+		} else if (DEBUG == 3) {
+			radiance = vec3(n);
+		}
+		if (FIRE != 0 && fire_sigma > 1e-5) {
+			radiance = (radiance * sigma + fire_radiance * fire_sigma) / (sigma + fire_sigma);
+			sigma += fire_sigma;
+		}
+		float absorbed = 1.0 - exp(-sigma * dt);
+		inscatter += transmittance * absorbed * radiance;
+		transmittance *= 1.0 - absorbed;
+		if (transmittance < 0.01) {
+			break;
+		}
+	}
+	if (mode == 1) {
+		imageStore(result, p, vec4(inscatter, transmittance));
+		return;
+	}
+	imageStore(result, p, vec4(color.rgb * transmittance + inscatter, color.a));
+}

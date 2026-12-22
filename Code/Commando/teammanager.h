@@ -63,6 +63,7 @@ class cTeamManager {
 public:
 	static void							Onetime_Init(void);
 	static void							Onetime_Shutdown(void);
+	static void							Update_Screen_Size(void);	// OpenW3D: after a live resolution change
 	static void							Think(void);
 	static void							Render(void);
 

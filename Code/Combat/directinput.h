@@ -109,7 +109,27 @@ public:
 	static void Flush( void );
 
 	static void Acquire(void);
+	// Passive: automated test runs; never grab the mouse or move the cursor (the user keeps using the desktop).
+	static void Set_Passive(bool onoff)	{ Passive = onoff; }
+	static bool Is_Passive(void)			{ return Passive; }
 	static void Unacquire(void);
+
+	// Raw mouse: read the mouse from WM_INPUT (foreground only, no RIDEV_INPUTSINK) instead of the
+	// DirectInput mouse device. Default off; env OPENW3D_RAW_MOUSE=0/1 overrides. Takes effect at
+	// Init. Never used in passive mode. The main window procedure must forward WM_INPUT to
+	// Process_Raw_Input (lparam is the HRAWINPUT).
+	static void Set_Raw_Mouse(bool onoff)	{ RawMouseWanted = onoff; }
+	static bool Is_Raw_Mouse(void)			{ return RawMouse; }
+	static void Process_Raw_Input(void *hrawinput);
+
+	// OpenW3D: lock mouse to window (user option, default on = original behaviour). When off, the
+	// cursor is not captured while a menu is open (Set_Menu_Mode, called once per frame by the main
+	// loop): it can leave the window and the menu cursor follows the OS cursor. Gameplay (no menu)
+	// always captures the mouse. Both take effect at the next Read. Never used in passive mode.
+	static void Set_Mouse_Lock(bool onoff);
+	static bool Is_Mouse_Lock(void)			{ return MouseLock; }
+	static void Set_Menu_Mode(bool onoff);
+	static bool Is_Menu_Mode(void)			{ return MenuMode; }
 
 	/*
 	**
@@ -173,9 +193,19 @@ private:
 	static	int						LastKeyPressed;
 
 	static bool Captured;
+	static bool Passive;
+	static bool RawMouseWanted;
+	static bool RawMouse;
+	static bool MouseLock;		// OpenW3D: lock mouse to window option
+	static bool MenuMode;		// OpenW3D: at least one menu dialog is open
 
 	static	void ReadKeyboard( void );
 	static	void ReadMouse( void );
+	static	void ReadRawMouse( void );
+	static	void Clip_Raw_Cursor( bool clip );
+	static	void Update_Free_Cursor( void );		// OpenW3D: enter/leave the unlocked menu cursor
+	static	void Leave_Free_Cursor( bool keep_continuous );
+	static	void Read_Free_Cursor( void );
 	static	void ReadJoystick( void );
 
 };

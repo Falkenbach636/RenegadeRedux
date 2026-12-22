@@ -40,6 +40,7 @@
 #include "timemgr.h"
 
 #include <dinput.h>
+#include <stdlib.h>
 
 /*
 **
@@ -64,7 +65,12 @@ float						DirectInput::ButtonLastHitTime[NUM_KEYBOARD_BUTTONS];
 Vector3					DirectInput::CursorPos (0, 0, 0);
 bool						DirectInput::EatMouseHeld = false;
 bool						DirectInput::Captured = false;
-void *					DirectInput::DirectInputLibrary = nullptr;
+bool						DirectInput::Passive = false;
+bool						DirectInput::RawMouseWanted = false;
+bool						DirectInput::RawMouse = false;
+bool						DirectInput::MouseLock = true;
+bool						DirectInput::MenuMode = false;
+void *				DirectInput::DirectInputLibrary = nullptr;
 int						DirectInput::LastKeyPressed = 0;
 
 // Temp State Table (only for joystick currently)
@@ -76,7 +82,26 @@ char	Button_State_Table[4] = {	0,
 
 // Buffered input
 #define					DI_KEYBOARD_BUFFER_SIZE			20
-#define					DI_MOUSE_BUFFER_SIZE				20
+// Every X, Y, wheel and button change is a separate entry, so 20 overflowed (dropping movement)
+// with a 1000 Hz+ mouse at ordinary frame rates. Read back in batches of DI_MOUSE_READ_BATCH.
+#define					DI_MOUSE_BUFFER_SIZE				1024
+#define					DI_MOUSE_READ_BATCH				64
+
+// Raw mouse (WM_INPUT) state: filled by Process_Raw_Input, consumed once per frame by ReadRawMouse.
+static int				RawAxis[DirectInput::NUM_MOUSE_AXIS];
+static char				RawButtonEvents[DirectInput::NUM_MOUSE_BUTTONS];
+static bool				RawButtonHeld[DirectInput::NUM_MOUSE_BUTTONS];
+static bool				RawHaveAbsolute = false;
+static LONG				RawLastAbsolute[2];
+static bool				RawCursorHidden = false;
+
+// OpenW3D: unlocked menu cursor (lock mouse to window off, menu open). The cursor is not confined
+// and CursorPos follows the OS cursor. The DirectInput mouse is non-exclusive in this state, so the
+// OS cursor is hidden over our window with ShowCursor (FreeCursorHidden balances that count; the
+// raw path keeps using RawCursorHidden).
+static bool				FreeCursor = false;
+static bool				FreeCursorHidden = false;
+static bool				FreeCursorFailed = false;
 
 int PASCAL DirectInputInitJoystick(LPCDIDEVICEINSTANCE pdinst, LPVOID pvRef);
 
@@ -172,9 +197,28 @@ void DirectInput::Init( void )
 //		Debug_Say(( "DirectInput Keyboard Ready\n" ));
 	}
 
+	// Raw mouse replaces the DirectInput mouse device (DirectInput itself reads WM_INPUT and a
+	// process gets only one raw mouse registration, so both cannot be used at once).
+	const char *raw_env = getenv("OPENW3D_RAW_MOUSE");
+	if ( raw_env != nullptr ) {
+		RawMouseWanted = (atoi(raw_env) != 0);
+	}
+	RawMouse = false;
+	if ( RawMouseWanted && !Passive ) {
+		RAWINPUTDEVICE rid;
+		rid.usUsagePage	= 0x01;		// generic desktop
+		rid.usUsage			= 0x02;		// mouse
+		rid.dwFlags			= 0;			// foreground only (no RIDEV_INPUTSINK), legacy messages kept
+		rid.hwndTarget		= MainWindow;
+		RawMouse = RegisterRawInputDevices( &rid, 1, sizeof(rid) ) != FALSE;
+		Debug_Say(( "DirectInput: raw mouse %s\n", RawMouse ? "enabled" : "registration FAILED, using DirectInput" ));
+	}
+
 	// Create the Mouse Object
-	hr = DIObject->CreateDevice( GUID_SysMouse, &DIMouseDevice, nullptr );
-	WWASSERT( !FAILED(hr) );
+	if ( !RawMouse ) {
+		hr = DIObject->CreateDevice( GUID_SysMouse, &DIMouseDevice, nullptr );
+		WWASSERT( !FAILED(hr) );
+	}
 
 	if ( DIMouseDevice != nullptr ) {
 
@@ -185,7 +229,7 @@ void DirectInput::Init( void )
 		/**/
 		// Set the mouse's cooperative level
 		hr = DIMouseDevice->SetCooperativeLevel( MainWindow,
-						DISCL_EXCLUSIVE | DISCL_FOREGROUND);
+						Passive ? (DISCL_NONEXCLUSIVE | DISCL_BACKGROUND) : (DISCL_EXCLUSIVE | DISCL_FOREGROUND));
 		WWASSERT( !FAILED(hr) );
 		/**/
 
@@ -291,6 +335,8 @@ void DirectInput::Shutdown( void )
 {
 	WWDEBUG_SAY(("DirectInput: Shutdown\n"));
 
+	Leave_Free_Cursor( false );	// OpenW3D: restore the cursor show count
+
 	if ( DIKeyboardDevice ) {
 		DIKeyboardDevice->Unacquire();
 		DIKeyboardDevice->Release();
@@ -301,6 +347,17 @@ void DirectInput::Shutdown( void )
 		DIMouseDevice->Unacquire();
 		DIMouseDevice->Release();
 		DIMouseDevice = nullptr;
+	}
+
+	if ( RawMouse ) {
+		Clip_Raw_Cursor( false );
+		RAWINPUTDEVICE rid;
+		rid.usUsagePage	= 0x01;
+		rid.usUsage			= 0x02;
+		rid.dwFlags			= RIDEV_REMOVE;
+		rid.hwndTarget		= nullptr;
+		RegisterRawInputDevices( &rid, 1, sizeof(rid) );
+		RawMouse = false;
 	}
 
 	if ( DIJoystickDevice ) {
@@ -327,6 +384,11 @@ void DirectInput::Flush( void )
 	memset( DIMouseButtons, 0, sizeof(DIMouseButtons) );
 	memset( DIMouseAxis, 0, sizeof(DIMouseAxis) );
 	memset( DIJoystickButtons, 0, sizeof(DIJoystickButtons) );
+
+	memset( RawAxis, 0, sizeof(RawAxis) );
+	memset( RawButtonEvents, 0, sizeof(RawButtonEvents) );
+	memset( RawButtonHeld, 0, sizeof(RawButtonHeld) );
+	RawHaveAbsolute = false;
 }
 
 
@@ -372,6 +434,14 @@ void DirectInput::Unacquire(void)
 			DIMouseDevice->Unacquire();
 		}
 
+		if (RawMouse) {
+			Clip_Raw_Cursor(false);
+		}
+
+		// OpenW3D: an unlocked menu cursor already is the OS cursor; don't warp it back.
+		const bool was_free = FreeCursor;
+		Leave_Free_Cursor(false);
+
 		if (DIKeyboardDevice) {
 			DIKeyboardDevice->Unacquire();
 		}
@@ -380,7 +450,9 @@ void DirectInput::Unacquire(void)
 		cursorPos.x = (LONG)CursorPos.X;
 		cursorPos.y = (LONG)CursorPos.Y;
 		ClientToScreen(MainWindow, &cursorPos);
-		SetCursorPos(cursorPos.x, cursorPos.y);
+		if (!Passive && !was_free) {
+			SetCursorPos(cursorPos.x, cursorPos.y);
+		}
 
 		Captured = false;
 	}
@@ -533,6 +605,15 @@ enum {
 */
 void DirectInput::ReadMouse( void )
 {
+	// OpenW3D: lock mouse to window off + menu open: free cursor (enter/leave as needed).
+	Update_Free_Cursor();
+
+	if ( RawMouse ) {
+		ReadRawMouse();
+		Read_Free_Cursor();	// OpenW3D
+		return;
+	}
+
 	if ( DIMouseDevice == nullptr ) return;
 
 	int i;
@@ -544,8 +625,8 @@ void DirectInput::ReadMouse( void )
 		DIMouseAxis[i] = 0;
 	}
 
-	DWORD						buffer_size = 1;
-	DIDEVICEOBJECTDATA	input_buffer;
+	DWORD						buffer_size;
+	DIDEVICEOBJECTDATA	input_data[DI_MOUSE_READ_BATCH];
 
 	bool done = false;
 	while( !done ) {
@@ -554,8 +635,9 @@ void DirectInput::ReadMouse( void )
 		if ( FAILED( hr) ) {
 			return;
 		}
+		buffer_size = DI_MOUSE_READ_BATCH;
 		hr = DIMouseDevice->GetDeviceData(
-			sizeof(DIDEVICEOBJECTDATA), &input_buffer, &buffer_size, 0 );
+			sizeof(DIDEVICEOBJECTDATA), input_data, &buffer_size, 0 );
 
 		if FAILED(hr) {
 
@@ -580,9 +662,16 @@ void DirectInput::ReadMouse( void )
 			}
 		}
 
+		if ( hr == DI_BUFFEROVERFLOW ) {
+			Debug_Say(( "DirectInput mouse buffer overflow\n" ));
+		}
+
 		if ( buffer_size == 0 ) {
 			done = true;
-		} else {
+		}
+
+		for ( DWORD entry = 0; entry < buffer_size; entry++ ) {
+			const DIDEVICEOBJECTDATA & input_buffer = input_data[entry];
 			int	index = 0;
 
 			switch( input_buffer.dwOfs ) {
@@ -619,6 +708,8 @@ void DirectInput::ReadMouse( void )
 		DIMouseButtons[ BUTTON_MOUSE_LEFT & 0xFF ] |= DI_BUTTON_RELEASED;
 	}
 
+	Read_Free_Cursor();	// OpenW3D: unlocked menu cursor follows the OS cursor
+
 
 #if 0
 retry_mouse:
@@ -649,6 +740,289 @@ retry_mouse:
 	DIMouseButtons[ 1 ]	= Button_State_Table[ ((DIMouseButtons[ 1 ]&1) << 1) + ((DIMouseState.rgbButtons[ 1 ] & 0x80 )?1:0) ];
 	DIMouseButtons[ 2 ]	= Button_State_Table[ ((DIMouseButtons[ 2 ]&1) << 1) + ((DIMouseState.rgbButtons[ 2 ] & 0x80 )?1:0) ];
 #endif
+}
+
+
+/*
+** Raw mouse: hand this frame's accumulated WM_INPUT data over exactly as ReadMouse does with
+** the DirectInput buffer (same units: mickeys, wheel in WHEEL_DELTA steps, same button bits).
+*/
+void DirectInput::ReadRawMouse( void )
+{
+	int i;
+	for (i = 0; i < NUM_MOUSE_AXIS; i++ ) {
+		DIMouseAxis[i] = RawAxis[i];
+		CursorPos[i]	+= RawAxis[i] * 2;
+		RawAxis[i]		= 0;
+	}
+
+	for (i = 0; i < NUM_MOUSE_BUTTONS; i++ ) {
+		char state = DIMouseButtons[i] & DI_BUTTON_HELD;	// make off all but the STATE
+		if ( RawButtonEvents[i] & DI_BUTTON_HIT ) {
+			state |= DI_BUTTON_HIT;
+		}
+		if ( RawButtonEvents[i] & DI_BUTTON_RELEASED ) {
+			state |= DI_BUTTON_RELEASED;
+			EatMouseHeld = false;
+		}
+		if ( RawButtonHeld[i] ) {
+			state |= DI_BUTTON_HELD;
+		} else {
+			state &= ~DI_BUTTON_HELD;
+		}
+		DIMouseButtons[i]		= state;
+		RawButtonEvents[i]	= 0;
+	}
+
+	//
+	//	"Eat" the left mouse button as necessary
+	//
+	if ( EatMouseHeld ) {
+		DIMouseButtons[ BUTTON_MOUSE_LEFT & 0xFF ] &= ~DI_BUTTON_HELD;
+		DIMouseButtons[ BUTTON_MOUSE_LEFT & 0xFF ] &= ~DI_BUTTON_HIT;
+		DIMouseButtons[ BUTTON_MOUSE_LEFT & 0xFF ] |= DI_BUTTON_RELEASED;
+	}
+
+	// Stand in for DirectInput's exclusive mode: hide the cursor and keep it in the window.
+	Clip_Raw_Cursor( true );
+}
+
+
+/*
+** Called from the main window procedure for WM_INPUT.
+*/
+void DirectInput::Process_Raw_Input( void *hrawinput )
+{
+	if ( !RawMouse || !Captured ) return;
+
+	RAWINPUT	raw;
+	UINT		size = sizeof(raw);
+	if ( GetRawInputData( (HRAWINPUT)hrawinput, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER) ) == (UINT)-1 ) {
+		return;
+	}
+	if ( raw.header.dwType != RIM_TYPEMOUSE ) {
+		return;
+	}
+
+	const RAWMOUSE & mouse = raw.data.mouse;
+	if ( mouse.usFlags & MOUSE_MOVE_ABSOLUTE ) {
+		// Remote desktop, VMs and tablets report absolute positions: turn them into pixel deltas.
+		const bool virtual_desktop = (mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+		const int width	= GetSystemMetrics( virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN );
+		const int height	= GetSystemMetrics( virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN );
+		const LONG x = MulDiv( mouse.lLastX, width, 65535 );
+		const LONG y = MulDiv( mouse.lLastY, height, 65535 );
+		if ( RawHaveAbsolute ) {
+			RawAxis[MOUSE_X_AXIS] += x - RawLastAbsolute[0];
+			RawAxis[MOUSE_Y_AXIS] += y - RawLastAbsolute[1];
+		}
+		RawLastAbsolute[0]	= x;
+		RawLastAbsolute[1]	= y;
+		RawHaveAbsolute		= true;
+	} else {
+		RawAxis[MOUSE_X_AXIS] += mouse.lLastX;
+		RawAxis[MOUSE_Y_AXIS] += mouse.lLastY;
+	}
+
+	const USHORT flags = mouse.usButtonFlags;
+	if ( flags & RI_MOUSE_WHEEL ) {
+		RawAxis[MOUSE_Z_AXIS] += (SHORT)mouse.usButtonData;
+	}
+
+	static const USHORT down_flags[NUM_MOUSE_BUTTONS] = { RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN };
+	static const USHORT up_flags[NUM_MOUSE_BUTTONS] = { RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_UP };
+	for ( int i = 0; i < NUM_MOUSE_BUTTONS; i++ ) {
+		if ( flags & down_flags[i] ) {
+			RawButtonEvents[i] |= DI_BUTTON_HIT;
+			RawButtonHeld[i] = true;
+		}
+		if ( flags & up_flags[i] ) {
+			RawButtonEvents[i] |= DI_BUTTON_RELEASED;
+			RawButtonHeld[i] = false;
+		}
+	}
+}
+
+
+/*
+** Raw mouse only: confine and hide the cursor while the game window is in front, or release it.
+*/
+void DirectInput::Clip_Raw_Cursor( bool clip )
+{
+	if ( clip ) {
+		if ( GetForegroundWindow() != MainWindow ) return;
+
+		RECT rect;
+		GetClientRect( MainWindow, &rect );
+		POINT corners[2] = { { rect.left, rect.top }, { rect.right, rect.bottom } };
+		ClientToScreen( MainWindow, &corners[0] );
+		ClientToScreen( MainWindow, &corners[1] );
+		if ( corners[1].x <= corners[0].x || corners[1].y <= corners[0].y ) return;
+
+		rect.left = corners[0].x;	rect.top = corners[0].y;
+		rect.right = corners[1].x;	rect.bottom = corners[1].y;
+		// OpenW3D: unlocked menu cursor: keep it hidden over the window but don't confine it.
+		ClipCursor( FreeCursor ? nullptr : &rect );
+		if ( !RawCursorHidden ) {
+			ShowCursor( FALSE );
+			RawCursorHidden = true;
+		}
+	} else {
+		ClipCursor( nullptr );
+		if ( RawCursorHidden ) {
+			ShowCursor( TRUE );
+			RawCursorHidden = false;
+		}
+	}
+}
+
+
+/*
+** OpenW3D: lock mouse to window option and menu mode. Applied at the next ReadMouse.
+*/
+void DirectInput::Set_Mouse_Lock( bool onoff )
+{
+	MouseLock = onoff;
+	FreeCursorFailed = false;
+}
+
+void DirectInput::Set_Menu_Mode( bool onoff )
+{
+	MenuMode = onoff;
+}
+
+
+/*
+** OpenW3D: enter or leave the unlocked menu cursor (lock mouse off and a menu open). Called at
+** the start of every ReadMouse while captured. Gameplay always captures the mouse.
+*/
+void DirectInput::Update_Free_Cursor( void )
+{
+	const bool want = !MouseLock && MenuMode && !Passive && Captured && !FreeCursorFailed && (MainWindow != nullptr);
+	if ( want == FreeCursor ) return;
+
+	if ( !want ) {
+		Leave_Free_Cursor( true );
+		return;
+	}
+
+	// Release the raw path's clip (Clip_Raw_Cursor keeps it released while FreeCursor is set).
+	if ( RawMouse ) {
+		ClipCursor( nullptr );
+	}
+
+	// Exclusive DirectInput can't free the cursor: switch the mouse to non-exclusive and hide the
+	// OS cursor over our window ourselves (ShowCursor only affects this thread's windows).
+	if ( DIMouseDevice != nullptr ) {
+		DIMouseDevice->Unacquire();
+		HRESULT hr = DIMouseDevice->SetCooperativeLevel( MainWindow, DISCL_NONEXCLUSIVE | DISCL_FOREGROUND );
+		if ( FAILED( hr ) ) {
+			Debug_Say(( "DirectInput: non-exclusive mouse FAILED 0x%lx, mouse stays locked\n", hr ));
+			DIMouseDevice->SetCooperativeLevel( MainWindow, DISCL_EXCLUSIVE | DISCL_FOREGROUND );
+			DIMouseDevice->Acquire();
+			FreeCursorFailed = true;		// don't retry every frame (until the option changes)
+			return;
+		}
+		DIMouseDevice->Acquire();
+		if ( !FreeCursorHidden ) {
+			ShowCursor( FALSE );
+			FreeCursorHidden = true;
+		}
+	}
+
+	// Put the OS cursor where the menu cursor is, so it doesn't jump.
+	POINT pt;
+	pt.x = (LONG)CursorPos.X;
+	pt.y = (LONG)CursorPos.Y;
+	ClientToScreen( MainWindow, &pt );
+	SetCursorPos( pt.x, pt.y );
+
+	FreeCursor = true;
+}
+
+
+/*
+** OpenW3D: leave the unlocked menu cursor. return_to_capture: going back to the captured mouse
+** (keep CursorPos continuous, re-acquire exclusive); otherwise called from Unacquire/Shutdown.
+*/
+void DirectInput::Leave_Free_Cursor( bool return_to_capture )
+{
+	if ( !FreeCursor ) return;
+	FreeCursor = false;
+
+	if ( return_to_capture && MainWindow != nullptr ) {
+		// Continue from the OS cursor, clamped to the client rect; pull the OS cursor in if it's outside.
+		RECT rect;
+		GetClientRect( MainWindow, &rect );
+		POINT os;
+		if ( GetCursorPos( &os ) ) {
+			ScreenToClient( MainWindow, &os );
+			CursorPos.X = (float)os.x;
+			CursorPos.Y = (float)os.y;
+		}
+		const LONG max_x = (rect.right > 0) ? rect.right - 1 : 0;
+		const LONG max_y = (rect.bottom > 0) ? rect.bottom - 1 : 0;
+		POINT clamped;
+		clamped.x = (LONG)CursorPos.X;
+		clamped.y = (LONG)CursorPos.Y;
+		bool outside = false;
+		if ( clamped.x < 0 )		{ clamped.x = 0;		outside = true; }
+		if ( clamped.x > max_x )	{ clamped.x = max_x;	outside = true; }
+		if ( clamped.y < 0 )		{ clamped.y = 0;		outside = true; }
+		if ( clamped.y > max_y )	{ clamped.y = max_y;	outside = true; }
+		CursorPos.X = (float)clamped.x;
+		CursorPos.Y = (float)clamped.y;
+		if ( outside ) {
+			ClientToScreen( MainWindow, &clamped );
+			SetCursorPos( clamped.x, clamped.y );
+		}
+	}
+
+	// Back to the normal cooperative level (as in Init).
+	if ( DIMouseDevice != nullptr ) {
+		DIMouseDevice->Unacquire();
+		DIMouseDevice->SetCooperativeLevel( MainWindow,
+						Passive ? (DISCL_NONEXCLUSIVE | DISCL_BACKGROUND) : (DISCL_EXCLUSIVE | DISCL_FOREGROUND));
+		if ( return_to_capture ) {
+			DIMouseDevice->Acquire();
+		}
+	}
+
+	if ( FreeCursorHidden ) {
+		ShowCursor( TRUE );
+		FreeCursorHidden = false;
+	}
+}
+
+
+/*
+** OpenW3D: unlocked menu cursor: CursorPos follows the OS cursor (absolute, not delta * 2; the
+** wheel in Z stays accumulated). Presses made while the cursor is not over our client area are
+** dropped (they belong to another window and only activate it).
+*/
+void DirectInput::Read_Free_Cursor( void )
+{
+	if ( !FreeCursor || MainWindow == nullptr ) return;
+
+	POINT screen;
+	if ( !GetCursorPos( &screen ) ) return;
+	POINT pt = screen;
+	ScreenToClient( MainWindow, &pt );
+	CursorPos.X = (float)pt.x;
+	CursorPos.Y = (float)pt.y;
+
+	RECT rect;
+	GetClientRect( MainWindow, &rect );
+	HWND over = WindowFromPoint( screen );
+	const bool inside = PtInRect( &rect, pt ) && (over == MainWindow || IsChild( MainWindow, over ));
+	if ( !inside ) {
+		for ( int i = 0; i < NUM_MOUSE_BUTTONS; i++ ) {
+			if ( DIMouseButtons[i] & DI_BUTTON_HIT ) {
+				DIMouseButtons[i] &= ~(DI_BUTTON_HIT | DI_BUTTON_HELD);
+				RawButtonHeld[i] = false;
+			}
+		}
+	}
 }
 
 

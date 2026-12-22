@@ -1,0 +1,72 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Motion blur (--motion-blur / MotionBlur): each pixel is averaged along its screen-space motion.
+//
+// Motion: with a temporal upscaler the per-pixel motion vectors (camera + moving objects, from
+// motion.comp) are used; without one, camera motion is reconstructed from depth and the previous
+// frame's camera (reproject). Exposure is half a frame (a 180 degree shutter), so the blur shrinks
+// as the frame rate rises, like a real camera. The first-person weapon / own model (closer than
+// NEAR_KEEP) moves with the camera: it is neither blurred nor smeared into its surroundings.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene;			// linear clamp, output size
+layout(set = 0, binding = 1) uniform sampler2D scene_depth;		// point clamp, render size
+layout(set = 0, binding = 3) uniform sampler2D motion;			// render pixels, current -> previous
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+
+#include "post_common.glsl"
+
+const int SAMPLES = 12;
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) {
+		return;
+	}
+	vec2 uv = (vec2(p) + 0.5) / pc.size.xy;
+	vec4 center = textureLod(scene, uv, 0.0);
+	float d = textureLod(scene_depth, uv, 0.0).r;
+	if (linear_depth(d) < NEAR_KEEP) {
+		imageStore(result, p, center);
+		return;
+	}
+	vec2 velocity;	// uv, current -> previous
+	if (pc.params.y > 0.5) {
+		velocity = textureLod(motion, uv, 0.0).xy / pc.size.zw;
+	} else {
+		vec4 clip = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+		vec4 previous = pc.reproject * clip;
+		if (previous.w <= 1e-6) {
+			imageStore(result, p, center);
+			return;
+		}
+		vec2 ndc = previous.xy / previous.w;
+		velocity = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - uv;
+	}
+	velocity *= 0.5 * pc.params.x;
+	// At most 5% of the screen width per frame: very fast turns stay readable.
+	float len = length(velocity);
+	const float limit = 0.05;
+	if (len > limit) {
+		velocity *= limit / len;
+	}
+	if (length(velocity * pc.size.xy) < 0.75) {
+		imageStore(result, p, center);
+		return;
+	}
+	vec3 sum = center.rgb;
+	float weight = 1.0;
+	for (int i = 0; i < SAMPLES; ++i) {
+		float t = (float(i) + 0.5) / float(SAMPLES) - 0.5;
+		vec2 suv = uv + velocity * t;
+		if (linear_depth(textureLod(scene_depth, suv, 0.0).r) < NEAR_KEEP) {
+			continue;
+		}
+		sum += textureLod(scene, suv, 0.0).rgb;
+		weight += 1.0;
+	}
+	imageStore(result, p, vec4(sum / weight, center.a));
+}

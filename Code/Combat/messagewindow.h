@@ -106,6 +106,7 @@ public:
 	void				Update_Window_Rectangle (void);
 	void				Reset_Current_Rect (void);
 	void				Set_Window_Dirty (bool onoff)		{ IsRectangleDirty = onoff; }
+	void				Update_Screen_Size (void);		// OpenW3D: after a live resolution change
 
 	//
 	//	Decay control

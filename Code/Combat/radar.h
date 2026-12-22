@@ -101,6 +101,7 @@ class	RadarManager {
 public:
 	static	void	Init( void );
 	static	void	Shutdown( void );
+	static	void	Update_Screen_Size( void );	// OpenW3D: after a live resolution change
 
 	static	bool	Save( ChunkSaveClass &csave );
 	static	bool	Load( ChunkLoadClass &cload );

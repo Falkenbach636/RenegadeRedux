@@ -49,13 +49,13 @@
 
 static bool _DynamicSortingIndexArrayInUse=false;
 static SortingIndexBufferClass* _DynamicSortingIndexArray;
-static unsigned short _DynamicSortingIndexArraySize=0;
-static unsigned short _DynamicSortingIndexArrayOffset=0;
+static unsigned int _DynamicSortingIndexArraySize=0;
+static unsigned int _DynamicSortingIndexArrayOffset=0;
 
 static bool _DynamicDX8IndexBufferInUse=false;
 static DX8IndexBufferClass* _DynamicDX8IndexBuffer=nullptr;
-static unsigned short _DynamicDX8IndexBufferSize=DEFAULT_IB_SIZE;
-static unsigned short _DynamicDX8IndexBufferOffset=0;
+static unsigned int _DynamicDX8IndexBufferSize=DEFAULT_IB_SIZE;
+static unsigned int _DynamicDX8IndexBufferOffset=0;
 
 static int _IndexBufferCount;
 static int _IndexBufferTotalIndices;
@@ -67,7 +67,7 @@ static int _IndexBufferTotalSize;
 //
 // ----------------------------------------------------------------------------
 
-IndexBufferClass::IndexBufferClass(unsigned type_, unsigned short index_count_)
+IndexBufferClass::IndexBufferClass(unsigned type_, unsigned int index_count_)
 	:
 	index_count(index_count_),
 	type(type_),
@@ -78,9 +78,9 @@ IndexBufferClass::IndexBufferClass(unsigned type_, unsigned short index_count_)
 
 	_IndexBufferCount++;
 	_IndexBufferTotalIndices+=index_count;
-	_IndexBufferTotalSize+=index_count*sizeof(unsigned short);
+	_IndexBufferTotalSize+=index_count*sizeof(unsigned int);
 #ifdef VERTEX_BUFFER_LOG
-	WWDEBUG_SAY(("New IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned short)));
+	WWDEBUG_SAY(("New IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned int)));
 	WWDEBUG_SAY(("Total IB count: %d, total %d indices, total size %d bytes\n",
 		_IndexBufferCount,
 		_IndexBufferTotalIndices,
@@ -92,9 +92,9 @@ IndexBufferClass::~IndexBufferClass()
 {
 	_IndexBufferCount--;
 	_IndexBufferTotalIndices-=index_count;
-	_IndexBufferTotalSize-=index_count*sizeof(unsigned short);
+	_IndexBufferTotalSize-=index_count*sizeof(unsigned int);
 #ifdef VERTEX_BUFFER_LOG
-	WWDEBUG_SAY(("Delete IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned short)));
+	WWDEBUG_SAY(("Delete IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned int)));
 	WWDEBUG_SAY(("Total IB count: %d, total %d indices, total size %d bytes\n",
 		_IndexBufferCount,
 		_IndexBufferTotalIndices,
@@ -140,16 +140,16 @@ void IndexBufferClass::Copy(unsigned int* indices,unsigned first_index,unsigned 
 
 	if (first_index) {
 		DX8IndexBufferClass::AppendLockClass l(this,first_index,count);
-		unsigned short* inds=l.Get_Index_Array();
+		unsigned int* inds=l.Get_Index_Array();
 		for (unsigned v=0;v<count;++v) {
-			*inds++=static_cast<unsigned short>(*indices++);
+			*inds++=static_cast<unsigned int>(*indices++);
 		}
 	}
 	else {
 		DX8IndexBufferClass::WriteLockClass l(this);
-		unsigned short* inds=l.Get_Index_Array();
+		unsigned int* inds=l.Get_Index_Array();
 		for (unsigned v=0;v<count;++v) {
-			*inds++=static_cast<unsigned short>(*indices++);
+			*inds++=static_cast<unsigned int>(*indices++);
 		}
 	}
 }
@@ -162,14 +162,14 @@ void IndexBufferClass::Copy(unsigned short* indices,unsigned first_index,unsigne
 
 	if (first_index) {
 		DX8IndexBufferClass::AppendLockClass l(this,first_index,count);
-		unsigned short* inds=l.Get_Index_Array();
+		unsigned int* inds=l.Get_Index_Array();
 		for (unsigned v=0;v<count;++v) {
 			*inds++=*indices++;
 		}
 	}
 	else {
 		DX8IndexBufferClass::WriteLockClass l(this);
-		unsigned short* inds=l.Get_Index_Array();
+		unsigned int* inds=l.Get_Index_Array();
 		for (unsigned v=0;v<count;++v) {
 			*inds++=*indices++;
 		}
@@ -192,7 +192,7 @@ IndexBufferClass::WriteLockClass::WriteLockClass(IndexBufferClass* index_buffer_
 		DX8_Assert();
 		DX8_ErrorCode(static_cast<DX8IndexBufferClass*>(index_buffer)->Get_DX8_Index_Buffer()->Lock(
 			0,
-			index_buffer->Get_Index_Count()*sizeof(WORD),
+			index_buffer->Get_Index_Count()*sizeof(unsigned int),
 			(void**)&indices,
 			0));
 		break;
@@ -242,8 +242,8 @@ IndexBufferClass::AppendLockClass::AppendLockClass(IndexBufferClass* index_buffe
 	case BUFFER_TYPE_DX8:
 		DX8_Assert();
 		DX8_ErrorCode(static_cast<DX8IndexBufferClass*>(index_buffer)->index_buffer->Lock(
-			start_index*sizeof(unsigned short),
-			index_range*sizeof(unsigned short),
+			start_index*sizeof(unsigned int),
+			index_range*sizeof(unsigned int),
 			(void**)&indices,
 			0));	// Optional pointer to receive the buffer size
 		break;
@@ -281,7 +281,7 @@ IndexBufferClass::AppendLockClass::~AppendLockClass()
 //
 // ----------------------------------------------------------------------------
 
-DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType usage)
+DX8IndexBufferClass::DX8IndexBufferClass(unsigned int index_count_,UsageType usage)
 	:
 	IndexBufferClass(BUFFER_TYPE_DX8,index_count_)
 {
@@ -297,9 +297,9 @@ DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType u
 	}
 
 	HRESULT ret=DX8Wrapper::_Get_D3D_Device8()->CreateIndexBuffer(
-		sizeof(WORD)*index_count,
+		sizeof(unsigned int)*index_count,
 		usage_flags,
-		D3DFMT_INDEX16,
+		D3DFMT_INDEX32,
 		(usage&USAGE_DYNAMIC) ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED,
 		&index_buffer,
 		nullptr);
@@ -320,9 +320,9 @@ DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType u
 
 	// Try again...
 	ret=DX8Wrapper::_Get_D3D_Device8()->CreateIndexBuffer(
-		sizeof(WORD)*index_count,
+		sizeof(unsigned int)*index_count,
 		usage_flags,
-		D3DFMT_INDEX16,
+		D3DFMT_INDEX32,
 		(usage&USAGE_DYNAMIC) ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED,
 		&index_buffer,
 		nullptr);
@@ -348,14 +348,14 @@ DX8IndexBufferClass::~DX8IndexBufferClass()
 //
 // ----------------------------------------------------------------------------
 
-SortingIndexBufferClass::SortingIndexBufferClass(unsigned short index_count_)
+SortingIndexBufferClass::SortingIndexBufferClass(unsigned int index_count_)
 	:
 	IndexBufferClass(BUFFER_TYPE_SORTING,index_count_)
 {
 	WWMEMLOG(MEM_RENDERER);
 	WWASSERT(index_count);
 
-	index_buffer=new unsigned short[index_count];
+	index_buffer=new unsigned int[index_count];
 }
 
 // ----------------------------------------------------------------------------
@@ -371,7 +371,7 @@ SortingIndexBufferClass::~SortingIndexBufferClass()
 //
 // ----------------------------------------------------------------------------
 
-DynamicIBAccessClass::DynamicIBAccessClass(unsigned short type_, unsigned short index_count_)
+DynamicIBAccessClass::DynamicIBAccessClass(unsigned int type_, unsigned int index_count_)
 	:
 	IndexCount(index_count_),
 	IndexBuffer(0),
@@ -433,8 +433,8 @@ DynamicIBAccessClass::WriteLockClass::WriteLockClass(DynamicIBAccessClass* ib_ac
 		DX8_Assert();
 		DX8_ErrorCode(
 			static_cast<DX8IndexBufferClass*>(DynamicIBAccess->IndexBuffer)->Get_DX8_Index_Buffer()->Lock(
-			DynamicIBAccess->IndexBufferOffset*sizeof(WORD),
-			DynamicIBAccess->Get_Index_Count()*sizeof(WORD),
+			DynamicIBAccess->IndexBufferOffset*sizeof(unsigned int),
+			DynamicIBAccess->Get_Index_Count()*sizeof(unsigned int),
 			(void**)&Indices,
 			!DynamicIBAccess->IndexBufferOffset ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE));
 		break;
@@ -514,10 +514,9 @@ void DynamicIBAccessClass::Allocate_Sorting_Dynamic_Buffer()
 	_DynamicSortingIndexArrayInUse=true;
 
 	unsigned new_index_count=_DynamicSortingIndexArrayOffset+IndexCount;
-	WWASSERT(new_index_count<65536);
 	if (new_index_count>_DynamicSortingIndexArraySize) {
 		REF_PTR_RELEASE(_DynamicSortingIndexArray);
-		_DynamicSortingIndexArraySize=static_cast<unsigned short>(new_index_count);
+		_DynamicSortingIndexArraySize=static_cast<unsigned int>(new_index_count);
 		if (_DynamicSortingIndexArraySize<DEFAULT_IB_SIZE) _DynamicSortingIndexArraySize=DEFAULT_IB_SIZE;
 	}
 

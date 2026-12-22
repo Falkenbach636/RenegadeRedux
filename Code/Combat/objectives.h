@@ -141,6 +141,7 @@ public:
 	static	void	Page_Down_Viewer( void )		{ Viewer.Page_Down (); }
 	static	void	Render_Viewer( void )			{ Viewer.Render (); }
 	static	void	Reload_Viewer( void )			{ Viewer.Initialize (); }
+	static	void	Update_Viewer_Screen_Size( void )	{ Viewer.Update_Screen_Size (); }	// OpenW3D
 
 	static	int		Get_Num_Objectives( int type );
 	static	int		Get_Num_Completed_Objectives( int type );

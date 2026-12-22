@@ -82,6 +82,8 @@
 #include "camera.h"
 #include "dx8fvf.h"
 #include "sortingrenderer.h"
+#include <vector>
+#include <algorithm>
 
 // Upgraded to DX8 2/2/01 HY
 
@@ -721,6 +723,121 @@ int PointGroupClass::Get_Polygon_Count(void)
  *   02/08/2001 HY  : Upgraded to DX8                                     *
  *========================================================================*/
 static SimpleVecClass<unsigned int> remap;
+/*
+** OpenW3D: hands this group's points to the backend as volumetric smoke particles (see
+** RhiDevice::AddVolumeParticles). Only alpha-blended (SRC_ALPHA / 1-SRC_ALPHA), textured, world-space
+** sprites: additive effects (fire, sparks) are light, not a medium, and stay sprites. Returns true if the
+** backend took them (then they are not drawn).
+*/
+static bool EnergyCloud = false;		// the group being drawn is one
+
+bool PointGroupClass::Submit_Volume_Particles(const Matrix4 &view, const Vector3 *loc, const Vector4 *diffuse,
+	const float *size, const unsigned char *frame)
+{
+	// Alpha blending, or the "screen" blend (ONE, 1 - SRC_COLOR) much of the smoke uses: there the
+	// colour is the opacity too (out = c + dst x (1 - c)), i.e. alpha max(c) over a near-white colour.
+	const bool alpha_blend = Shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_SRC_ALPHA &&
+		Shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ONE_MINUS_SRC_ALPHA;
+	const bool screen_blend = Shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_ONE &&
+		Shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ONE_MINUS_SRC_COLOR;
+	if (!VolumeCandidate || PointMode == SCREENSPACE || Texture == nullptr || PointCount <= 0 ||
+		!(alpha_blend || screen_blend) || Shader.Get_Alpha_Test() != ShaderClass::ALPHATEST_DISABLE) {
+		return false;
+	}
+	RhiDevice *device = DX8Wrapper::_Get_D3D_Device8();
+	const Matrix4 d3d_view = view.Transpose();	// D3D layout, as the backend keeps the world camera
+	if (device == nullptr || !device->WantsVolumeParticles(*reinterpret_cast<const D3DMATRIX *>(&d3d_view)) || Texture->Peek_DX8_Texture() == nullptr) {
+		return false;
+	}
+
+	// Points in camera space (no TRANSFORM flag) go back to world space.
+	Matrix4 inverse_view(true);
+	const bool camera_space = !Get_Flag(TRANSFORM);
+	if (camera_space) {
+		inverse_view = view.Inverse();
+	}
+	// The sprite's visible extent: quads are 'size' wide; a triangle (circumradius 2 x size) shows the
+	// cell 3.46 x size wide; the volume gets about the radius of its visible puff (1.2 x size).
+	const float radius_scale = (PointMode == QUADS) ? 0.55f : 1.2f;
+	const unsigned int rows = 1u << FrameRowColumnCountLog2;
+	const unsigned int frame_mask = rows * rows - 1u;
+	const float cell = 1.0f / float(rows);
+
+	// Strongly coloured "smoke" is an energy effect (the ion cannon's cyan glow, Tiberium mist): it is
+	// emissive, so it stays a sprite. Smoke and dust are grey to brown.
+	if (diffuse != nullptr) {
+		float saturation = 0.0f;
+		int visible = 0;
+		for (int i = 0; i < PointCount; ++i) {
+			const Vector4 &c = diffuse[i];
+			if (c.W <= 0.003f && !screen_blend) {
+				continue;
+			}
+			const float hi = std::max(std::max(c.X, c.Y), c.Z);
+			const float lo = std::min(std::min(c.X, c.Y), c.Z);
+			if (hi > 1e-3f) {
+				// screen blend: the medium is near-white, tinted by (max - min) (see below)
+				saturation += screen_blend ? (hi - lo) : (hi - lo) / hi;
+				++visible;
+			}
+		}
+		if (visible > 0 && saturation / float(visible) > 0.6f) {
+			// The ion cannon's cyan clouds (no red at all): drawn twice, for denser smoke.
+			const Vector4 &c = diffuse[PointCount / 2];
+			EnergyCloud = c.Y > 0.02f && c.Z > 0.6f * c.Y && c.X < 0.35f * c.Y;
+			return false;
+		}
+	}
+
+	// The smoke of explosions takes its light from the scene and the fireball, unless those still are sprites.
+	const float smoke_glow = FireCandidate == 2 && device->WantsFireParticles(*reinterpret_cast<const D3DMATRIX *>(&d3d_view)) ? 0.25f : 1.0f;
+	static std::vector<RhiVolumeParticle> particles;
+	if (int(particles.size()) < PointCount) {
+		particles.resize(size_t(PointCount) * 2);
+	}
+	int count = 0;
+	for (int i = 0; i < PointCount; ++i) {
+		RhiVolumeParticle &p = particles[count];
+		Vector3 world = loc[i];
+		if (camera_space) {
+			Vector4 w = inverse_view * Vector4(loc[i].X, loc[i].Y, loc[i].Z, 1.0f);
+			world.Set(w.X, w.Y, w.Z);
+		}
+		Vector4 color = diffuse ? diffuse[i] : Vector4(DefaultPointColor.X, DefaultPointColor.Y, DefaultPointColor.Z, DefaultPointAlpha);
+		if (screen_blend) {
+			const float opacity = std::min(std::max(std::max(color.X, color.Y), color.Z), 1.0f);
+			// Per channel that is opacity c over white: the medium is white, slightly tinted by
+			// the channels below the strongest one. The sprite's texels (smoke cells average about
+			// half brightness) scale the colour, and so the opacity, too.
+			color.Set(1.0f - (opacity - color.X), 1.0f - (opacity - color.Y), 1.0f - (opacity - color.Z), opacity * 0.55f);
+		}
+		const float point_size = size ? size[i] : DefaultPointSize;
+		if (color.W <= 0.003f || point_size <= 0.0f) {
+			continue;	// invisible
+		}
+		const unsigned int f = (frame ? frame[i] : DefaultPointFrame) & frame_mask;
+		p.Glow = screen_blend ? smoke_glow : 0.0f;
+		p.Fire = p.Seed = p.Scale = p.Clean = 0.0f;
+		p.Position[0] = world.X;
+		p.Position[1] = world.Y;
+		p.Position[2] = world.Z;
+		p.Radius = point_size * radius_scale;
+		p.Color[0] = color.X;
+		p.Color[1] = color.Y;
+		p.Color[2] = color.Z;
+		p.Color[3] = std::min(color.W, 1.0f);
+		p.Uv[0] = float(f % rows) * cell;
+		p.Uv[1] = float(f / rows) * cell;
+		p.Uv[2] = cell;
+		p.Uv[3] = cell;
+		++count;
+	}
+	if (count > 0) {
+		device->AddVolumeParticles(Texture->Peek_DX8_Texture(), UINT(count), &particles[0]);
+	}
+	return true;
+}
+
 void PointGroupClass::Render(RenderInfoClass &/*rinfo*/)
 {
 	// NB: the winding for pointgroups is wrong, but we
@@ -835,6 +952,16 @@ void PointGroupClass::Render(RenderInfoClass &/*rinfo*/)
 	Matrix4 view;
 	DX8Wrapper::Get_Transform(D3DTS_VIEW,view);
 
+	// OpenW3D: volumetric smoke. Alpha-blended particles (smoke, dust) go to the backend as volumes
+	// instead of being drawn as sprites, when it takes them (Vulkan, ray tracing, world camera).
+	EnergyCloud = false;
+	if (Submit_Fire_Particles(view, current_loc, current_diffuse, current_size, current_frame)) {
+		return;
+	}
+	if (Submit_Volume_Particles(view, current_loc, current_diffuse, current_size, current_frame)) {
+		return;
+	}
+
 	// Transform the point locations from worldspace to camera space if needed
 	// (i.e. if they are not already in camera space):
 	if (Get_Flag(TRANSFORM)) {
@@ -888,11 +1015,13 @@ void PointGroupClass::Render(RenderInfoClass &/*rinfo*/)
 		indexbuffer = sort ? static_cast <IndexBufferClass*> (SortingTris) : static_cast <IndexBufferClass*> (Tris);
 	}
 
+	// (see Submit_Volume_Particles)
+	for (int layer = EnergyCloud ? 2 : 1; layer > 0; --layer) {
 	current = 0;
 	while (current<vnum)
 	{
 		delta=std::min(vnum-current, MAX_VB_SIZE);
-		DynamicVBAccessClass PointVerts (sort ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned short>(delta));
+		DynamicVBAccessClass PointVerts (sort ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, static_cast<unsigned int>(delta));
 
 		// Copy in the data to the VB
 		{
@@ -920,12 +1049,13 @@ void PointGroupClass::Render(RenderInfoClass &/*rinfo*/)
 		DX8Wrapper::Set_Index_Buffer (indexbuffer, 0);
 		DX8Wrapper::Set_Vertex_Buffer (PointVerts);
 		if (sort) {
-			SortingRendererClass::Insert_Triangles (0, static_cast<unsigned short>(delta / verticesperprimitive), 0, static_cast<unsigned short>(delta));
+			SortingRendererClass::Insert_Triangles (0, static_cast<unsigned int>(delta / verticesperprimitive), 0, static_cast<unsigned int>(delta));
 		} else {
-			DX8Wrapper::Draw_Triangles (0, static_cast<unsigned short>(delta / verticesperprimitive), 0, static_cast<unsigned short>(delta));
+			DX8Wrapper::Draw_Triangles (0, static_cast<unsigned int>(delta / verticesperprimitive), 0, static_cast<unsigned int>(delta));
 		}
 
 		current+=delta;
+	}
 	}
 
 	// restore the matrices
@@ -1403,14 +1533,14 @@ void PointGroupClass::_Init(void)
 	// Fill up the IBs
 	{
 		DX8IndexBufferClass::WriteLockClass locktris(Tris);
-		unsigned short *ib=locktris.Get_Index_Array();
-		for (i=0; i<MAX_TRI_IB_SIZE; i++) ib[i]=(unsigned short) i;
+		unsigned int *ib=locktris.Get_Index_Array();
+		for (i=0; i<MAX_TRI_IB_SIZE; i++) ib[i]=(unsigned int) i;
 	}
 
 	{
-		unsigned short vert=0;
+		unsigned int vert=0;
 		DX8IndexBufferClass::WriteLockClass lockquads(Quads);
-		unsigned short *ib=lockquads.Get_Index_Array();
+		unsigned int *ib=lockquads.Get_Index_Array();
 		vert=0;
 		for (i=0; i<MAX_QUAD_IB_SIZE; i+=6)
 		{
@@ -1427,14 +1557,14 @@ void PointGroupClass::_Init(void)
 
 	{
 		SortingIndexBufferClass::WriteLockClass locktris(SortingTris);
-		unsigned short *ib=locktris.Get_Index_Array();
-		for (i=0; i<MAX_TRI_IB_SIZE; i++) ib[i]=(unsigned short) i;
+		unsigned int *ib=locktris.Get_Index_Array();
+		for (i=0; i<MAX_TRI_IB_SIZE; i++) ib[i]=(unsigned int) i;
 	}
 
 	{
-		unsigned short vert=0;
+		unsigned int vert=0;
 		SortingIndexBufferClass::WriteLockClass lockquads(SortingQuads);
-		unsigned short *ib=lockquads.Get_Index_Array();
+		unsigned int *ib=lockquads.Get_Index_Array();
 		vert=0;
 		for (i=0; i<MAX_QUAD_IB_SIZE; i+=6)
 		{

@@ -44,20 +44,19 @@
 #include "dx8caps.h"
 #include "thread.h"
 #include "wwmemlog.h"
-#include <d3dx9core.h>
 
 #define DEFAULT_VB_SIZE 5000
 
 static bool _DynamicSortingVertexArrayInUse=false;
 //static VertexFormatXYZNDUV2* _DynamicSortingVertexArray=nullptr;
 static SortingVertexBufferClass* _DynamicSortingVertexArray=nullptr;
-static unsigned short _DynamicSortingVertexArraySize=0;
-static unsigned short _DynamicSortingVertexArrayOffset=0;
+static unsigned int _DynamicSortingVertexArraySize=0;
+static unsigned int _DynamicSortingVertexArrayOffset=0;
 
 static bool _DynamicDX8VertexBufferInUse=false;
 static DX8VertexBufferClass* _DynamicDX8VertexBuffer=nullptr;
-static unsigned short _DynamicDX8VertexBufferSize=DEFAULT_VB_SIZE;
-static unsigned short _DynamicDX8VertexBufferOffset=0;
+static unsigned int _DynamicDX8VertexBufferSize=DEFAULT_VB_SIZE;
+static unsigned int _DynamicDX8VertexBufferOffset=0;
 
 static const FVFInfoClass _DynamicFVFInfo(dynamic_fvf_type);
 
@@ -73,7 +72,7 @@ static int _VertexBufferTotalSize;
 //
 // ----------------------------------------------------------------------------
 
-VertexBufferClass::VertexBufferClass(unsigned type_, unsigned FVF, unsigned short vertex_count_)
+VertexBufferClass::VertexBufferClass(unsigned type_, unsigned FVF, unsigned int vertex_count_)
 	:
 	VertexCount(vertex_count_),
 	type(type_),
@@ -281,7 +280,7 @@ VertexBufferClass::AppendLockClass::~AppendLockClass()
 //
 // ----------------------------------------------------------------------------
 
-SortingVertexBufferClass::SortingVertexBufferClass(unsigned short VertexCount)
+SortingVertexBufferClass::SortingVertexBufferClass(unsigned int VertexCount)
 	:
 	VertexBufferClass(BUFFER_TYPE_SORTING, dynamic_fvf_type, VertexCount)
 {
@@ -305,7 +304,7 @@ SortingVertexBufferClass::~SortingVertexBufferClass()
 
 //	bool dynamic=false,bool softwarevp=false);
 
-DX8VertexBufferClass::DX8VertexBufferClass(unsigned FVF, unsigned short vertex_count_, UsageType usage)
+DX8VertexBufferClass::DX8VertexBufferClass(unsigned FVF, unsigned int vertex_count_, UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, FVF, vertex_count_),
 	VertexBuffer(nullptr)
@@ -319,7 +318,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector3* normals,
 	const Vector2* tex_coords,
-	unsigned short VertexCount,
+	unsigned int VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_NORMAL, VertexCount),
@@ -340,7 +339,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* normals,
 	const Vector4* diffuse,
 	const Vector2* tex_coords,
-	unsigned short VertexCount,
+	unsigned int VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_NORMAL|D3DFVF_DIFFUSE, VertexCount),
@@ -361,7 +360,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector4* diffuse,
 	const Vector2* tex_coords,
-	unsigned short VertexCount,
+	unsigned int VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_DIFFUSE, VertexCount),
@@ -380,7 +379,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector2* tex_coords,
-	unsigned short VertexCount,
+	unsigned int VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1, VertexCount),
@@ -700,7 +699,7 @@ void DX8VertexBufferClass::Copy(const Vector3* loc, const Vector2* uv, const Vec
 //
 // ----------------------------------------------------------------------------
 
-DynamicVBAccessClass::DynamicVBAccessClass(unsigned t,[[maybe_unused]] unsigned fvf,unsigned short vertex_count_)
+DynamicVBAccessClass::DynamicVBAccessClass(unsigned t,[[maybe_unused]] unsigned fvf,unsigned int vertex_count_)
 	:
 	Type(t),
 	FVFInfo(_DynamicFVFInfo),
@@ -794,10 +793,9 @@ void DynamicVBAccessClass::Allocate_Sorting_Dynamic_Buffer()
 	_DynamicSortingVertexArrayInUse=true;
 
 	unsigned new_vertex_count=_DynamicSortingVertexArrayOffset+VertexCount;
-	WWASSERT(new_vertex_count<65536);
 	if (new_vertex_count>_DynamicSortingVertexArraySize) {
 		REF_PTR_RELEASE(_DynamicSortingVertexArray);
-		_DynamicSortingVertexArraySize=static_cast<unsigned short>(new_vertex_count);
+		_DynamicSortingVertexArraySize=static_cast<unsigned int>(new_vertex_count);
 		if (_DynamicSortingVertexArraySize<DEFAULT_VB_SIZE) _DynamicSortingVertexArraySize=DEFAULT_VB_SIZE;
 	}
 

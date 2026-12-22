@@ -1,0 +1,220 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "rt_common.glsl"
+
+// Ray traced indirect lighting (OPENW3D_RT_GI) for dynamically lit surfaces: characters, vehicles,
+// doors. The fixed-function pipeline lights them with the sun and lights plus a constant ambient term
+// (global ambient x material ambient). Here that constant is replaced by the light the surface actually
+// receives from the scene, gathered with cosine-weighted rays:
+//   - a hit visible on screen: its colour in the frame (exact: baked lighting, shadows, effects);
+//   - else a prelit surface: texture x vertex colour (its baked lighting, i.e. the light it sends out);
+//   - else a dynamically lit one: texture x diffuse x (ambient + sun N.L) (approximation);
+//   - a miss: the sky, taken as the engine's own global ambient.
+// With cosine-weighted sampling the mean radiance L is irradiance / pi, so the Lambert term the
+// ambient stood for becomes diffuse x L. Output (demodulated by the texture, so the denoiser can blur it):
+//   RtGi         rgb = diffuse x L - ambient term, a = view distance (-1: not a lit surface)
+//   RtGiTexture  rgb = the surface's texture colour
+// rt_gi_apply adds texture x RtGi (x strength) to the world colour.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const int SAMPLES = 4;
+layout(constant_id = 1) const float RANGE = 30.0;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D scene_color;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D surface_texture;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world), w = noise seed
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;			// towards the sun (world, unit), w = 1 if valid
+	vec4 params;		// x = strength, y = debug view, z = global ambient (D3DCOLOR bits)
+} pc;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+uint hash(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352du;
+	x ^= x >> 15; x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+vec2 random2(ivec2 p, uint i)
+{
+	uint h = hash(uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ hash(uint(pc.eye.w) * 97u + i));
+	return vec2(float(h & 0xFFFFu), float(h >> 16)) / 65536.0;
+}
+
+void basis(vec3 n, out vec3 t, out vec3 b)
+{
+	t = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0, 0, 1)) : cross(n, vec3(1, 0, 0)));
+	b = cross(n, t);
+}
+
+vec3 world_normal(mat4x3 to_world, vec3 object_normal)
+{
+	return normalize(transpose(inverse(mat3(to_world))) * object_normal);
+}
+
+void none(ivec2 p)
+{
+	imageStore(result, p, vec4(0.0, 0.0, 0.0, -1.0));
+	imageStore(surface_texture, p, vec4(0.0));
+}
+
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return;
+	}
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0 || rt_leaf(p) > 0.0) {
+		none(p);
+		return;
+	}
+	vec3 world = world_at(vec2(p), depth);
+	float distance = length(world - pc.eye.xyz);
+	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+
+	// Primary ray: a surface whose ambient term we replace?
+	rayQueryEXT query;
+	rayQueryInitializeEXT(query, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_SEEN, pc.eye.xyz, 0.01, view_dir, distance * 1.05 + 0.5);
+	RT_PROCEED(query)
+	if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+		none(p);
+		return;
+	}
+	float t_primary = rayQueryGetIntersectionTEXT(query, true);
+	int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+	if (abs(t_primary - distance) > distance * 0.02 + 0.05 || material_index < 0) {
+		none(p);
+		return;
+	}
+	RtMaterial m = rt_materials[material_index];
+	if ((m.flags & RT_MATERIAL_GI) == 0u || ((m.flags & RT_MATERIAL_CONTAINS_EYE) != 0u && (m.flags & RT_MATERIAL_VIEW_MODEL) == 0u)) {
+		none(p);
+		return;
+	}
+	uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+	vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
+	mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+	vec3 geometric = world_normal(to_world, rt_object_normal(m, tri));
+	if (dot(geometric, view_dir) > 0.0) {
+		geometric = -geometric;
+	}
+	vec3 normal = geometric;
+	if ((m.flags & RT_MATERIAL_NORMAL) != 0u) {
+		vec3 n = rt_vertex_normal(m, tri, w);
+		if (dot(n, n) > 1e-8) {
+			normal = world_normal(to_world, n);
+			if (dot(normal, geometric) < 0.0) {
+				normal = -normal;	// two-sided or mirrored: the side the camera sees
+			}
+		}
+	}
+	vec4 texel = (m.flags & RT_MATERIAL_UV) != 0u ?
+		textureLod(rt_textures[nonuniformEXT(m.texture)], rt_uv(m, tri, w), 0.0) :
+		textureLod(rt_textures[nonuniformEXT(m.texture)], vec2(0.5), 16.0);
+	vec3 vertex_color = (m.flags & RT_MATERIAL_COLOR) != 0u ? rt_color(m, tri, w).rgb : vec3(1.0);
+	vec3 diffuse = vec3(m.diffuse_r, m.diffuse_g, m.diffuse_b) * ((m.flags & RT_MATERIAL_DIFFUSE_VERTEX) != 0u ? vertex_color : vec3(1.0));
+	vec3 ambient = vec3(m.ambient_r, m.ambient_g, m.ambient_b) * ((m.flags & RT_MATERIAL_AMBIENT_VERTEX) != 0u ? vertex_color : vec3(1.0));
+	vec3 sky = unpackUnorm4x8(floatBitsToUint(pc.params.z)).zyx;
+
+	bool held = (m.flags & RT_MATERIAL_VIEW_MODEL) != 0u;		// the weapon in first person
+	vec3 hit_point = pc.eye.xyz + view_dir * t_primary;
+	vec3 origin = hit_point + geometric * (0.02 + distance * 0.001);
+	mat4 vp = inverse(pc.inverse_vp);
+	vec3 t_axis, b_axis;
+	basis(normal, t_axis, b_axis);
+	vec3 radiance = vec3(0.0);
+	for (int i = 0; i < SAMPLES; ++i) {
+		vec2 r = random2(p, uint(128 + i));
+		float s = sqrt(r.x);
+		float angle = r.y * 6.2831853;
+		vec3 direction = normalize(t_axis * (s * cos(angle)) + b_axis * (s * sin(angle)) + normal * sqrt(max(1.0 - r.x, 0.0)));
+		if (dot(direction, geometric) < 0.01) {
+			direction = normalize(direction + geometric * (0.01 - dot(direction, geometric)));
+		}
+		rayQueryEXT ray;
+		rayQueryInitializeEXT(ray, scene, gl_RayFlagsCullBackFacingTrianglesEXT, held ? RT_CASTS & ~4u : RT_CASTS, origin, 0.01, direction, RANGE);
+		RT_PROCEED(ray)
+		if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+			radiance += sky;
+			continue;
+		}
+		float t = rayQueryGetIntersectionTEXT(ray, true);
+		vec3 hit = origin + direction * t;
+		// On screen (and the visible surface there)? The frame has its outgoing light.
+		vec4 clip = vp * vec4(hit, 1.0);
+		if (clip.w > 1e-5) {
+			vec2 ndc = clip.xy / clip.w;
+			vec2 s_pos = vec2((ndc.x + 1.0) * 0.5 * pc.render.x + pc.render.z, (1.0 - ndc.y) * 0.5 * pc.render.y + pc.render.w);
+			if (s_pos.x >= 0.0 && s_pos.y >= 0.0 && s_pos.x < pc.render.x && s_pos.y < pc.render.y) {
+				ivec2 q = ivec2(s_pos);
+				float d = texelFetch(scene_depth, q, 0).r;
+				if (d < 1.0 && length(world_at(vec2(q), d) - hit) <= length(hit - pc.eye.xyz) * 0.02 + 0.1) {
+					radiance += texelFetch(scene_color, q, 0).rgb;
+					continue;
+				}
+			}
+		}
+		int hit_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true));
+		if (hit_index < 0) {
+			radiance += sky * 0.5;
+			continue;
+		}
+		RtMaterial h = rt_materials[hit_index];
+		uvec3 htri = rt_triangle(h, rayQueryGetIntersectionPrimitiveIndexEXT(ray, true));
+		vec3 hw = rt_weights(rayQueryGetIntersectionBarycentricsEXT(ray, true));
+		float lod = log2(max(t * 100.0 / pc.render.y, 1.0)) + 1.0;
+		vec3 albedo = ((h.flags & RT_MATERIAL_UV) != 0u ?
+			textureLod(rt_textures[nonuniformEXT(h.texture)], rt_uv(h, htri, hw), lod) :
+			textureLod(rt_textures[nonuniformEXT(h.texture)], vec2(0.5), 16.0)).rgb;
+		vec3 hit_color = (h.flags & RT_MATERIAL_COLOR) != 0u ? rt_color(h, htri, hw).rgb : vec3(1.0);
+		if ((h.flags & RT_MATERIAL_DYNAMIC) == 0u) {
+			radiance += albedo * hit_color;		// prelit: the vertex colour is its (baked) lighting
+		} else {
+			vec3 hn = world_normal(rayQueryGetIntersectionObjectToWorldEXT(ray, true), rt_object_normal(h, htri));
+			if (dot(hn, direction) > 0.0) {
+				hn = -hn;
+			}
+			vec3 hd = (h.flags & RT_MATERIAL_GI) != 0u ? vec3(h.diffuse_r, h.diffuse_g, h.diffuse_b) : vec3(1.0);
+			vec3 ha = (h.flags & RT_MATERIAL_GI) != 0u ? vec3(h.ambient_r, h.ambient_g, h.ambient_b) : sky;
+			float sun = pc.sun.w > 0.5 ? 0.6 * max(dot(hn, pc.sun.xyz), 0.0) : 0.0;
+			radiance += albedo * (ha + hd * sun);
+		}
+	}
+	radiance /= float(SAMPLES);
+	// Floor: keep at least 60% of the ambient term. Renegade's interiors pair dark textures with bright baked
+	// light, so the bounce off them (texture x baked light) is a small part of the old ambient: characters
+	// in sheds and corridors went almost black while the walls around them stayed lit (M01 shed, 2026-12-15).
+	vec3 lit = max(diffuse * radiance, ambient * 0.6);
+	vec3 change = lit - ambient;
+	if (held) {
+		// The engine lights the held weapon with the few nearest lamps, so it stayed grey in a green cave.
+		// It takes on the colour of the light around it (and some of its darkness), as a change of what is there.
+		float around = dot(radiance, vec3(0.299, 0.587, 0.114));
+		vec3 hue = clamp(radiance / max(around, 0.004), 0.0, 1.8);
+		vec3 shown = texelFetch(scene_color, p, 0).rgb;
+		vec3 wanted = shown * mix(vec3(1.0), hue, 0.6) * mix(0.55, 1.0, smoothstep(0.0, 0.12, around));
+		change = (wanted - shown) / max(texel.rgb, vec3(0.03)) + max(change, vec3(0.0));
+	}
+	imageStore(result, p, vec4(change, distance));
+	imageStore(surface_texture, p, vec4(max(texel.rgb, held ? vec3(0.03) : vec3(0.0)), held ? 0.5 : 1.0));
+}

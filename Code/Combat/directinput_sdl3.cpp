@@ -34,7 +34,19 @@ bool						DirectInput::EatMouseHeld = false;
 bool						DirectInput::Captured = false;
 void *					DirectInput::DirectInputLibrary = nullptr;
 int						DirectInput::LastKeyPressed = 0;
+bool						DirectInput::RawMouseWanted = false;
+bool						DirectInput::RawMouse = false;
 static uint32_t last_mouse_time = 0;
+
+bool						DirectInput::MouseLock = true;		// OpenW3D: lock mouse to window (not implemented for SDL3)
+bool						DirectInput::MenuMode = false;
+
+// SDL3 reads the mouse itself; raw input is not used here.
+void DirectInput::Process_Raw_Input( void * ) {}
+
+// OpenW3D: lock mouse to window option: stored only, SDL3 doesn't capture the mouse differently.
+void DirectInput::Set_Mouse_Lock( bool onoff ) { MouseLock = onoff; }
+void DirectInput::Set_Menu_Mode( bool onoff ) { MenuMode = onoff; }
 
 // Temp State Table (only for joystick currently)
 char	Button_State_Table[4] = {	0,
