@@ -219,7 +219,7 @@ SurfaceClass *Font3DDataClass::Make_Proportional( SurfaceClass	*surface )
 		}
 
 		// turn off all character after del
-		if (char_index > 0x80) {
+		if (char_index > 0x80 && !(CharHeight <= 8 && char_index >= 0xC0)) {		// the small fonts have accented letters
 			x1 = x0;
 		}
 
@@ -234,6 +234,92 @@ SurfaceClass *Font3DDataClass::Make_Proportional( SurfaceClass	*surface )
 	Minimize_Font_Image( _surface );
 	return nullptr;
 }
+
+/***********************************************************************************************
+ * Add_Accented_Characters (OpenW3D)                                                           *
+ *                                                                                             *
+ * The small picture fonts (score lists, system messages) only have the ASCII characters, so   *
+ * German and French texts lost letters. Draws the missing ones into their empty cells: the    *
+ * plain letter plus its accent.                                                               *
+ ***********************************************************************************************/
+static bool Draw_Accented_Character( unsigned char *pixels, int pitch, int bytes, int cell_width, int cell_height, int code, char base, char accent )
+{
+	unsigned char *from = pixels + (base / 16) * cell_height * pitch + (base % 16) * cell_width * bytes;
+	unsigned char *to = pixels + (code / 16) * cell_height * pitch + (code % 16) * cell_width * bytes;
+	auto lit = [&]( unsigned char *cell, int x, int y ) {
+		const unsigned char *pixel = cell + y * pitch + x * bytes;
+		return bytes == 4 ? pixel[3] != 0 : (pixel[1] & 0xF0) != 0;		// its alpha
+	};
+
+	int left = cell_width, right = -1, top = cell_height, bottom = -1;
+	const unsigned char *ink = nullptr;
+	for (int y = 0; y < cell_height; y++) {
+		for (int x = 0; x < cell_width; x++) {
+			if (lit( to, x, y )) return false;			// the font has it
+			if (lit( from, x, y )) {
+				left = x < left ? x : left;
+				right = x > right ? x : right;
+				top = y < top ? y : top;
+				bottom = y;
+				ink = from + y * pitch + x * bytes;
+			}
+		}
+	}
+	if (ink == nullptr) return false;
+
+	auto put = [&]( int x, int y ) {
+		if (x >= 0 && x < cell_width && y >= 0 && y < cell_height) {
+			memcpy( to + y * pitch + x * bytes, ink, bytes );
+		}
+	};
+
+	if (accent == 's') {									// sharp s
+		static const char *rows[] = { " ## ", "#  #", "# # ", "#  #", "#  #", "# # " };
+		for (int y = 0; y < 6; y++) {
+			for (int x = 0; x < 4; x++) {
+				if (rows[y][x] == '#') put( left + x, top + y );
+			}
+		}
+		return true;
+	}
+
+	for (int y = 0; y < cell_height; y++) {
+		memcpy( to + y * pitch, from + y * pitch, cell_width * bytes );
+	}
+	const int middle = (left + right) / 2;
+	const int row = top >= 2 ? top - 2 : 0;			// one free row between letter and accent, if there is room
+	switch (accent) {
+		case ':':	put( middle - 1, row ); put( middle + 1, row ); break;
+		case '/':	put( middle + 1, row > 0 ? row - 1 : 0 ); put( middle, row ); break;
+		case '`':	put( middle - 1, row > 0 ? row - 1 : 0 ); put( middle, row ); break;
+		case '^':	put( middle, row > 0 ? row - 1 : 0 ); put( middle - 1, row ); put( middle + 1, row ); break;
+		case '~':	put( middle - 1, row ); put( middle, row > 0 ? row - 1 : 0 ); put( middle + 1, row ); break;
+		case ',':	put( middle, bottom + 1 ); break;
+	}
+	return true;
+}
+
+static void Add_Accented_Characters( SurfaceClass *surface )
+{
+	static const struct { unsigned char Code; char Base; char Accent; } table[] = {
+		{ 0xC4, 'A', ':' }, { 0xD6, 'O', ':' }, { 0xDC, 'U', ':' }, { 0xE4, 'a', ':' }, { 0xF6, 'o', ':' }, { 0xFC, 'u', ':' }, { 0xDF, 'B', 's' },
+		{ 0xE0, 'a', '`' }, { 0xE2, 'a', '^' }, { 0xE7, 'c', ',' }, { 0xE8, 'e', '`' }, { 0xE9, 'e', '/' }, { 0xEA, 'e', '^' }, { 0xEB, 'e', ':' },
+		{ 0xEE, 'i', '^' }, { 0xEF, 'i', ':' }, { 0xF4, 'o', '^' }, { 0xF9, 'u', '`' }, { 0xFB, 'u', '^' }, { 0xE1, 'a', '/' }, { 0xED, 'i', '/' },
+		{ 0xF3, 'o', '/' }, { 0xFA, 'u', '/' }, { 0xF1, 'n', '~' }, { 0xC0, 'A', '`' }, { 0xC7, 'C', ',' }, { 0xC8, 'E', '`' }, { 0xC9, 'E', '/' }, { 0xCA, 'E', '^' },
+	};
+	SurfaceClass::SurfaceDescription sd;
+	surface->Get_Description( sd );
+	const int bytes = int(surface->PixelSize( sd ));
+	int pitch = 0;
+	unsigned char *pixels = (unsigned char *)surface->Lock( &pitch );
+	if (pixels != nullptr && bytes >= 2) {
+		for (const auto &entry : table) {
+			Draw_Accented_Character( pixels, pitch, bytes, sd.Width / 16, sd.Height / 16, entry.Code, entry.Base, entry.Accent );
+		}
+	}
+	surface->Unlock();
+}
+
 
 /***********************************************************************************************
  *                                                                                             *
@@ -329,6 +415,9 @@ bool	Font3DDataClass::Load_Font_Image( const char *filename )
 
 		_surface = surface;
 		surface = nullptr;
+		if (CharHeight <= 8) {
+			Add_Accented_Characters( _surface );
+		}
 		Make_Proportional( _surface );
 	}
 

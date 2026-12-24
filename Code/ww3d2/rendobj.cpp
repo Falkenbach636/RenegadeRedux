@@ -315,8 +315,8 @@ float RenderObjClass::Get_Screen_Size(CameraClass &camera)
 	ViewportClass viewport = camera.Get_Viewport();
 	Vector2 vpr_min, vpr_max;
 	camera.Get_View_Plane(vpr_min, vpr_max);
-	float width_factor = viewport.Width() / (vpr_max.X - vpr_min.X);
-	float height_factor = viewport.Height() / (vpr_max.Y - vpr_min.Y);
+	float width_factor = viewport.Width() / WWMath::Fabs(vpr_max.X - vpr_min.X);	// a mirrored view has them swapped
+	float height_factor = viewport.Height() / WWMath::Fabs(vpr_max.Y - vpr_min.Y);
 
 	const SphereClass & sphere = Get_Bounding_Sphere();
 	float dist = (sphere.Center - cam).Length();

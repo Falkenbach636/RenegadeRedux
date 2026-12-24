@@ -156,11 +156,22 @@ public:
 	static void	Set_Screen_Resolution( const RectClass & screen );
 	static const RectClass & Get_Screen_Resolution( void )			{ return UIScaleActive ? ScaledResolution : ScreenResolution; }
 
+	// OpenW3D: the part of the screen the HUD is anchored to: all of it up to 16:9, on wider screens
+	// its middle 16:9, so radar, health, ammunition and messages stay near the view.
+	static RectClass	Get_HUD_Rect( void );
+	// Width of something that keeps its proportions, relative to its width in 2D that was laid out for 4:3
+	// in fractions of the screen (1 at 4:3, 0.75 at 16:9).
+	static float	Get_Aspect_Width( void );
+
 	// OpenW3D: HUD scaling. While active (Begin_UI_Scale .. End_UI_Scale), the screen resolution reads
 	// as the real one divided by the scale, so code laying out 2D in pixels (the HUD) draws larger.
 	static void	Set_UI_Scale( float scale );		// 1 = original pixels, <= 0 automatic (screen height / 720)
 	static float	Get_UI_Scale( void )					{ return UIScale; }
+	// Size of the HUD's text while the scale is active. The fonts already grow with the screen height, so text
+	// only grows further when the scale is larger than the automatic one (it would outgrow the HUD otherwise).
+	static float	Get_UI_Text_Scale( void )			{ return UIScaleActive ? UITextScale : 1.0f; }
 	static void	Begin_UI_Scale( void )				{ UIScaleActive = UIScale != 1.0f; }
+	static bool	Is_UI_Scale_Active( void )			{ return UIScaleActive; }
 	static void	End_UI_Scale( void )					{ UIScaleActive = false; }
 
 protected:
@@ -182,6 +193,7 @@ protected:
 
 	static RectClass							ScreenResolution;
 	static RectClass							ScaledResolution;
+	static float								UITextScale;
 	static float								UIScale;
 	static bool									UIScaleActive;
 

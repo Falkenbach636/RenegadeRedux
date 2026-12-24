@@ -76,6 +76,7 @@
 MainMenuDialogClass *	MainMenuDialogClass::_TheInstance	= nullptr;
 MainMenuDialogClass *	MainMenuDialogClass::_CurrentInstance	= nullptr;
 bool MainMenuDialogClass::Animated = true;
+bool MainMenuDialogClass::Underneath = false;
 
 ////////////////////////////////////////////////////////////////
 //
@@ -230,6 +231,10 @@ MainMenuDialogClass::On_Init_Dialog (void)
 DialogTransitionClass *
 MainMenuDialogClass::Get_Transition_In (DialogBaseClass *prev_dlg)
 {
+	if (Underneath) {
+		return nullptr;
+	}
+
 	MainMenuTransitionClass *transition = nullptr;
 
 	//
@@ -290,7 +295,7 @@ MainMenuDialogClass::Get_Transition_Out (DialogBaseClass *next_dlg)
 	//
 	//	We only want to transition between menu dialogs
 	//
-	if (	IsStartingPractice == false &&
+	if (	IsStartingPractice == false && Underneath == false &&
 			(next_dlg == nullptr || next_dlg->As_MenuDialogClass () != nullptr))
 	{
 		transition = new MainMenuTransitionClass;
@@ -369,6 +374,7 @@ MainMenuDialogClass::Choose_Skirmish_Map (void)
 void
 MainMenuDialogClass::Start_Practice_Map (const StringClass &mapname)
 {
+	Add_Ref();		// OpenW3D: starting the game closes this dialog; without a reference the line at the end wrote to freed memory
 	IsStartingPractice = true;
 	const int SKIRMISH_LOAD_MENU_NUMBER	= 96;
 	CampaignManager::Select_Backdrop_Number(SKIRMISH_LOAD_MENU_NUMBER);
@@ -382,6 +388,7 @@ MainMenuDialogClass::Start_Practice_Map (const StringClass &mapname)
 
 	GameInitMgrClass::Start_Game(mapname, -1, 0);
 	IsStartingPractice = false;
+	Release_Ref();
 }
 
 

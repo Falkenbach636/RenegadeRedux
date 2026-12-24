@@ -137,8 +137,8 @@ StyleMgrClass::Initialize (void)
 	//
 	//	Compute the scale
 	//
-	ScaleX = Render2DClass::Get_Screen_Resolution().Width () / 800.0F;
-	ScaleY = Render2DClass::Get_Screen_Resolution().Height () / 600.0F;
+	ScaleX = Get_Menu_Rect ().Width () / 800.0F;
+	ScaleY = Get_Menu_Rect ().Height () / 600.0F;
 
 	//
 	//	Load each font
@@ -179,8 +179,8 @@ StyleMgrClass::Initialize_From_INI (const char *filename)
 	//
 	//	Compute the scale
 	//
-	ScaleX = Render2DClass::Get_Screen_Resolution().Width () / 800.0F;
-	ScaleY = Render2DClass::Get_Screen_Resolution().Height () / 600.0F;
+	ScaleX = Get_Menu_Rect ().Width () / 800.0F;
+	ScaleY = Get_Menu_Rect ().Height () / 600.0F;
 
 	//
 	//	Get the INI file
@@ -334,6 +334,23 @@ StyleMgrClass::Shutdown (void)
 
 ////////////////////////////////////////////////////////////////
 //
+//	Get_Menu_Rect (OpenW3D)
+//
+////////////////////////////////////////////////////////////////
+RectClass
+StyleMgrClass::Get_Menu_Rect (void)
+{
+	const RectClass &screen = Render2DClass::Get_Screen_Resolution ();
+	const float width		= std::min (screen.Width (), WWMath::Trunc(screen.Height () * 4.0F / 3.0F));
+	const float height	= std::min (screen.Height (), WWMath::Trunc(screen.Width () * 3.0F / 4.0F));
+	const float left		= WWMath::Trunc(screen.Left + (screen.Width () - width) * 0.5F);
+	const float top		= WWMath::Trunc(screen.Top + (screen.Height () - height) * 0.5F);
+	return RectClass (left, top, left + width, top + height);
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	Update_Screen_Size (OpenW3D)
 //
 //	The font point sizes and ScaleX/ScaleY follow the screen size.
@@ -346,8 +363,8 @@ void
 StyleMgrClass::Update_Screen_Size (void)
 {
 	if (_IniFilename.Is_Empty ()) {
-		ScaleX = Render2DClass::Get_Screen_Resolution().Width () / 800.0F;
-		ScaleY = Render2DClass::Get_Screen_Resolution().Height () / 600.0F;
+		ScaleX = Get_Menu_Rect ().Width () / 800.0F;
+		ScaleY = Get_Menu_Rect ().Height () / 600.0F;
 		return ;
 	}
 

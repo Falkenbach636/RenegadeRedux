@@ -1,0 +1,21 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS readonly
+#include "rt_tiles.glsl"
+
+// Copies the tiles of a list back into the world image, after a pass that also reads other pixels of it.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 3) uniform sampler2D from;
+
+void main()
+{
+	ivec2 p = rt_pixel();
+	if (any(greaterThanEqual(p, textureSize(from, 0)))) {
+		return;
+	}
+	imageStore(result, p, texelFetch(from, p, 0));
+}

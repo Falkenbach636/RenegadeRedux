@@ -38,6 +38,7 @@
 #define	REFLIST_H
 
 #ifndef	ALWAYS_H
+	#include <mutex>
 	#include "always.h"
 #endif
 
@@ -115,6 +116,10 @@ class ReferencerClass : public PostLoadableClass {
 		ScriptableGameObj *	Get_Ptr (void) const { return ReferenceTarget ? ReferenceTarget->Get_Data() : nullptr; }
 		operator	ScriptableGameObj * (void) const { return Get_Ptr(); }
 
+		// The lists are shared between threads: sounds and the level loader let go of references too. Without this lock
+		// a list lost an entry now and then, and the game crashed later, when that entry's object was deleted.
+		static std::recursive_mutex & List_Mutex (void);
+
 	protected:
 		ReferenceableClass<ScriptableGameObj>	*ReferenceTarget;
 		ReferencerClass								*TargetReferencerListNext;
@@ -128,6 +133,7 @@ template<class T>
 ReferenceableClass<T>::~ReferenceableClass( void )
 {
 	while ( ReferencerListHead != nullptr ) {	// clear each reference to me
+		std::lock_guard<std::recursive_mutex> lock( ReferencerClass::List_Mutex() );
 		ReferencerClass *referencer = ReferencerListHead;
 		WWASSERT( referencer->ReferenceTarget == this );
 		ReferencerListHead = referencer->TargetReferencerListNext;
@@ -164,7 +170,7 @@ bool	ReferenceableClass<T>::Save( ChunkSaveClass & csave )
 template<class T>
 bool	ReferenceableClass<T>::Load( ChunkLoadClass & cload )
 {
-	void * old_ptr;
+	void * old_ptr = nullptr;		// only its lower half is read
 	cload.Open_Chunk();
 	WWASSERT( cload.Cur_Chunk_ID() == CHUNKID_REF_VARIABLES );
 

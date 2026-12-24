@@ -36,7 +36,7 @@ layout(set = 0, binding = 0, std140) uniform DrawState
 	vec4 bump_matrix[2];	// m00, m01, m10, m11
 	vec4 bump_luminance[2];	// scale, offset
 
-	ivec4 vs_flags;			// x: VS_* bits, y: fog vertex mode, z: light count, w: 0
+	ivec4 vs_flags;			// x: VS_* bits, y: fog vertex mode, z: light count, w: 1 = a thing that moves or has moved (vk_traces.cpp)
 	ivec4 mat_sources;		// ambient, diffuse, specular, emissive (D3DMCS_*)
 	ivec4 tex_gen[2];		// coord index, TCI mode (>> 16), transform flags (D3DTTFF_*), input component count
 	ivec4 stage_color[2];	// op, arg1, arg2, arg0

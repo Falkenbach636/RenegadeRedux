@@ -605,20 +605,38 @@ void	Convert_World_To_Camera( Matrix3D * tm )
 
 float	CCameraClass::FieldOfViewDegrees = 0.0f;
 
+// With FieldOfView=0 screens wider than 4:3 get the original view in its right proportions, with more at the sides;
+// the game itself stretched the 4:3 picture (by a third at 16:9, 80% at 21:9). FieldOfView=1 or OPENW3D_WIDE_FOV=0:
+// always that stretched view (the regression pictures).
+static	float	Get_Original_View_Aspect( void )
+{
+	static const char * env = getenv( "OPENW3D_WIDE_FOV" );
+	if ( env != nullptr ) {
+		return atoi( env ) != 0 ? 4.0f / 3.0f + 0.01f : 1000.0f;
+	}
+	return 4.0f / 3.0f + 0.01f;
+}
+
+float	CCameraClass::Get_Field_Of_View_Scale( void )
+{
+	if ( FieldOfViewDegrees <= 1.0f ) {
+		return 1.0f;
+	}
+	return tanf( DEG_TO_RADF( WWMath::Clamp( FieldOfViewDegrees, 50.0f, 130.0f ) ) * 0.5f ) / tanf( DEG_TO_RADF( 75.0f ) * 0.5f );
+}
+
 void	CCameraClass::Apply_Field_Of_View( float profile_fov )
 {
-	if ( FieldOfViewDegrees <= 0.0f ) {
-		Set_View_Plane( profile_fov );		// original: 4:3, stretched to the screen
-		return;
-	}
 	int w = 0, h = 0, bits = 0;
 	bool windowed = false;
 	WW3D::Get_Render_Target_Resolution( w, h, bits, windowed );
 	const float aspect = ( w > 0 && h > 0 ) ? float( w ) / float( h ) : 4.0f / 3.0f;
+	if ( FieldOfViewDegrees == 1.0f || ( FieldOfViewDegrees <= 0.0f && aspect <= Get_Original_View_Aspect() ) ) {
+		Set_View_Plane( profile_fov );		// original: 4:3, stretched to the screen
+		return;
+	}
 	// The profile's field of view relative to the normal 75 degrees, applied to the chosen one.
-	const float base = tanf( DEG_TO_RADF( 75.0f ) * 0.5f );
-	const float chosen = tanf( DEG_TO_RADF( WWMath::Clamp( FieldOfViewDegrees, 50.0f, 130.0f ) ) * 0.5f );
-	const float half_width_43 = tanf( profile_fov * 0.5f ) * ( chosen / base );
+	const float half_width_43 = tanf( profile_fov * 0.5f ) * Get_Field_Of_View_Scale();
 	const float half_height = half_width_43 * 0.75f;
 	const float half_width = half_height * aspect;
 	Set_View_Plane( Vector2( -half_width, -half_height ), Vector2( half_width, half_height ) );

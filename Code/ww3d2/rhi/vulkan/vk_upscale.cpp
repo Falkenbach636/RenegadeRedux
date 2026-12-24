@@ -364,7 +364,7 @@ void Device::SetVertexMotion(UINT first_vertex, UINT count, const float *xyz)
 void Device::SetMotionObject(const void *key, const D3DMATRIX *transform)
 {
 	DrawObject = key;
-	MotionMoving = false;
+	MotionMoving = MotionHasMoved = false;
 	static const bool disabled = getenv("OPENW3D_OBJECT_MOTION") && getenv("OPENW3D_OBJECT_MOTION")[0] == '0';
 	if (key == nullptr || transform == nullptr || disabled) {
 		return;
@@ -377,6 +377,8 @@ void Device::SetMotionObject(const void *key, const D3DMATRIX *transform)
 		state.Current = *transform;
 		state.Frame = MotionFrame;
 	}
+	state.Moved = state.Moved || memcmp(&state.Previous, &state.Current, sizeof(D3DMATRIX)) != 0;
+	MotionHasMoved = state.Moved;
 	D3DMATRIX previous = state.Previous;
 	// OPENW3D_MOTION_TEST="x y z": pretend every object was offset by this world translation last
 	// frame (checks the object motion path with the capture harness, whose game time is frozen).

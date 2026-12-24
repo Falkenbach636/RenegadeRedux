@@ -694,7 +694,7 @@ void main()
 		}
 	}
 	out_color = color;
-	out_motion = vec4(in_motion, 1.0);
+	out_motion = vec4(in_motion, vs_flags.w != 0 ? 0.75 : 1.0);		// (0.75: a thing that moves, no traces on it)
 #ifdef ROCK
 	if (rock.lit_later) {
 		out_motion = vec4(rock.normal, 2.0 + clamp(rock.sun, 0.0, 1.0));		// rt_relight.comp; motion.comp knows it stands still

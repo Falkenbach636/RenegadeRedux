@@ -22,6 +22,7 @@ layout(set = 0, binding = 0, std140) uniform Frame
 	vec4 sun;			// towards the sun, w = 1 valid
 };
 layout(set = 0, binding = 1) uniform sampler2D ground;
+layout(set = 0, binding = 2) uniform sampler2D trample;	// screen.w = 1: pressed flat by tracks and feet, 0.5 m a texel, repeating every 256 m (vk_traces.cpp)
 
 layout(push_constant) uniform Push
 {
@@ -111,6 +112,11 @@ void main()
 	float tall = rnd();
 	float height = shape.x * grow * (0.55 + 0.75 * tall * tall + 0.3 * rnd()) * (1.0 + 0.28 * patches);
 	float lean = (0.25 + 0.75 * rnd()) * (0.5 + 0.5 * tall);
+	if (screen.w > 0.5 && dot(in_position.xy - eye.xy, in_position.xy - eye.xy) < 120.0 * 120.0) {
+		float pressed = textureLod(trample, in_position.xy / 256.0, 0.0).r;
+		height *= mix(1.0, 0.12, smoothstep(0.0, 0.7, pressed));
+		lean += 2.5 * smoothstep(0.0, 0.7, pressed);
+	}
 
 	float bend_angle = angle + (rnd() - 0.5) * 2.2;
 	vec2 bend = vec2(cos(bend_angle), sin(bend_angle)) * lean;

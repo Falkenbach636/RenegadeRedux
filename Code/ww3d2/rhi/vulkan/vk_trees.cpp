@@ -680,8 +680,7 @@ bool Device::Tree_Draw(UINT first_vertex, UINT num_vertices, UINT min_index, UIN
 	const bool wide = Indices->Desc.Format == D3DFMT_INDEX32;
 	const uint8_t *vertices = Stream->Storage.Data.data() + size_t(first_vertex) * StreamStride;
 	const uint8_t *indices = Indices->Storage.Data.data() + size_t(start_index) * (wide ? 4 : 2);
-	uint64_t key = Mix(Mix(Stream->Storage.Id, Stream->Storage.Version), Mix(Indices->Storage.Id, Indices->Storage.Version));
-	key = Mix(Mix(key, (uint64_t(first_vertex) << 32) | num_vertices), (uint64_t(start_index) << 32) | index_count);
+	uint64_t key = Geometry_Key(size_t(first_vertex) * StreamStride, num_vertices, min_index, start_index, index_count);
 	key = Mix(key, uint64_t(texture->Tree));
 	TreeMesh &mesh = TreeMeshes[key];
 	if (!mesh.Built) {

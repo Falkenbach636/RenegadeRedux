@@ -44,4 +44,5 @@ public:
 
 	// Call once per main-loop frame, after game logic and before rendering.
 	static void	Think(void);
+	static void	Loading_Frame(void);	// a picture of the loading screen (OPENW3D_CAPTURE_LOADING)
 };

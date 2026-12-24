@@ -64,7 +64,9 @@ public:
 	static	bool	Save( ChunkSaveClass &csave );
 	static	bool	Load( ChunkLoadClass &cload );
 
-	static	Vector3	Get_Muzzle_Pos();
+	static	Vector3	Get_Muzzle_Pos();			// where shots start (the same at every field of view)
+	static	Vector3	Get_Shown_Muzzle_Pos();		// where the muzzle is on the screen
+	static	bool	Is_Widened();				// drawn wider than built, see Widen_For_View
 	static	RenderObjClass *	Peek_Model();		// hands and weapon, nullptr: none
 };
 

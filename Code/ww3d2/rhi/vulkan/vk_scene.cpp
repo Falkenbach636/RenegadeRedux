@@ -115,8 +115,9 @@ bool Device::Ensure_Scene_Targets(void)
 	Destroy_Image_Deferred(SceneDepth);
 	Destroy_Image_Deferred(ObjectMotion);
 	Destroy_Image_Deferred(Reactive);
+	SceneStorage = RtEnabled && color_format == VK_FORMAT_R16G16B16A16_SFLOAT;		// (Rt_In_Place)
 	if (!Create_Image(SceneColor, color_format, width, height, 1,
-			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+			(SceneStorage ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
 		return false;
 	}
 	if (depth && !Create_Image(SceneDepth, depth->Format, width, height, 1,

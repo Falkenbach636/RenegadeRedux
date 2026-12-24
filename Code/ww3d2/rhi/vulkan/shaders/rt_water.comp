@@ -152,7 +152,7 @@ vec3 shade_hit(rayQueryEXT ray, vec3 direction, float lod)
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
 		return;
 	}
@@ -167,21 +167,19 @@ void main()
 	float distance = length(to_surface);
 	vec3 view_dir = to_surface / max(distance, 1e-4);
 
-	// Primary ray: water?
-	rayQueryEXT query;
-	rayQueryInitializeEXT(query, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_SEEN, pc.eye.xyz, 0.01, view_dir, distance * 1.05 + 0.5);
-	RT_PROCEED(query)
+	// Water? (Blades of grass stand on the surface found there.)
+	RtSurface here = rt_surface(p);
+	vec3 ground = world;
 	bool water = false;
 	vec3 geometric = vec3(0.0, 0.0, 1.0);
-	if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-		float t = rayQueryGetIntersectionTEXT(query, true);
-		int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
-		if (abs(t - distance) <= distance * 0.02 + 0.05 && material_index >= 0) {
+	if (here.found && !rt_grass_to_ground(p, ground)) {
+		int material_index = rt_material_index(here.custom);
+		if (material_index >= 0) {
 			RtMaterial m = rt_materials[material_index];
 			if (m.reflect == RT_REFLECT_WATER) {
 				water = true;
-				uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
-				mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+				uvec3 tri = rt_triangle(m, here.primitive);
+				mat4x3 to_world = rt_to_world(m);
 				geometric = normalize(transpose(inverse(mat3(to_world))) * rt_object_normal(m, tri));
 				if (dot(geometric, view_dir) > 0.0) {
 					geometric = -geometric;
@@ -196,7 +194,7 @@ void main()
 	float time = pc.eye.w;
 	vec2 slope = wave_slope(world.xy, time, distance);
 	vec3 normal = normalize(geometric + vec3(-slope, 0.0));
-	mat4 vp = inverse(pc.inverse_vp);
+	mat4 vp = rt_vp;
 	float cosine = clamp(dot(-view_dir, normal), 0.0, 1.0);
 	float fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
 

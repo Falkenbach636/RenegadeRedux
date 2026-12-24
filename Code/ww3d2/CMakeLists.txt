@@ -260,10 +260,15 @@ set(WW3D2_VULKAN_SRC
     rhi/vulkan/vk_resources.cpp
     rhi/vulkan/vk_raytrace.cpp
     rhi/vulkan/vk_volumetric.cpp
+    rhi/vulkan/vk_profile.cpp
+    rhi/vulkan/vk_geometry.cpp
+    rhi/vulkan/vk_surface.cpp
     rhi/vulkan/vk_smoke.cpp
     rhi/vulkan/vk_fire.cpp
     rhi/vulkan/vk_grass.cpp
     rhi/vulkan/vk_trees.cpp
+    rhi/vulkan/vk_traces.cpp
+    rhi/vulkan/vk_tracetextures.cpp
     rhi/vulkan/vk_dynlight.cpp
     rhi/vulkan/vk_hdr.cpp
     rhi/vulkan/vk_post.cpp
@@ -283,7 +288,7 @@ set(WW3D2_SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/rhi_shaders")
 file(MAKE_DIRECTORY "${WW3D2_SHADER_OUT}")
 set(WW3D2_SHADER_HEADERS)
 # <name>.<stage> -> <name>_<stage>.h with the array <name>_<stage>_spv
-set(WW3D2_SHADERS ffp.vert ffp.frag motion.comp taau.comp rt_debug.comp rt_lighting.comp rt_denoise.comp rt_composite.comp rt_reflect.comp rt_gi.comp rt_gi_apply.comp rt_relight.comp rt_relight_apply.comp gamma.comp ffp_pn.tesc ffp_pn.tese rt_volumetric.comp rt_smoke.comp ffp_particle.vert grass.vert grass.frag tiberium.vert tiberium.frag tibmist.vert tibmist.frag tree.vert tree.frag rt_dynlight.comp hdr_bloom_down.comp hdr_bloom_up.comp hdr_tonemap.comp rt_water.comp post_focus.comp post_dof.comp post_mblur.comp rt_weather.comp rt_sparks.comp spark.vert spark.frag)
+set(WW3D2_SHADERS ffp.vert ffp.frag motion.comp taau.comp rt_debug.comp rt_lighting.comp rt_denoise.comp rt_composite.comp rt_reflect.comp rt_gi.comp rt_gi_apply.comp rt_relight.comp rt_relight_apply.comp gamma.comp ffp_pn.tesc ffp_pn.tese rt_volumetric.comp rt_smoke.comp ffp_particle.vert grass.vert grass.frag tiberium.vert tiberium.frag tibmist.vert tibmist.frag tree.vert tree.frag rt_dynlight.comp hdr_bloom_down.comp hdr_bloom_up.comp hdr_tonemap.comp rt_water.comp post_focus.comp post_dof.comp post_mblur.comp rt_weather.comp rt_sparks.comp spark.vert spark.frag trace.vert trace.frag rt_surface.comp rt_copy_tiles.comp)
 foreach(shader ${WW3D2_SHADERS})
     string(REPLACE "." "_" symbol "${shader}")
     set(header "${WW3D2_SHADER_OUT}/${symbol}.h")
@@ -291,7 +296,7 @@ foreach(shader ${WW3D2_SHADERS})
         OUTPUT "${header}"
         COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 --vn ${symbol}_spv
             -I"${WW3D2_SHADER_DIR}" -o "${header}" "${WW3D2_SHADER_DIR}/${shader}"
-        DEPENDS "${WW3D2_SHADER_DIR}/${shader}" "${WW3D2_SHADER_DIR}/ffp_common.glsl" "${WW3D2_SHADER_DIR}/rt_common.glsl" "${WW3D2_SHADER_DIR}/post_common.glsl" "${WW3D2_SHADER_DIR}/ffp_vert_body.glsl" "${WW3D2_SHADER_DIR}/clouds.glsl" "${WW3D2_SHADER_DIR}/sky_clouds.glsl" "${WW3D2_SHADER_DIR}/fire.glsl"
+        DEPENDS "${WW3D2_SHADER_DIR}/${shader}" "${WW3D2_SHADER_DIR}/ffp_common.glsl" "${WW3D2_SHADER_DIR}/rt_common.glsl" "${WW3D2_SHADER_DIR}/rt_tiles.glsl" "${WW3D2_SHADER_DIR}/post_common.glsl" "${WW3D2_SHADER_DIR}/ffp_vert_body.glsl" "${WW3D2_SHADER_DIR}/clouds.glsl" "${WW3D2_SHADER_DIR}/sky_clouds.glsl" "${WW3D2_SHADER_DIR}/fire.glsl"
         COMMENT "Compiling ${shader}"
         VERBATIM)
     list(APPEND WW3D2_SHADER_HEADERS "${header}")

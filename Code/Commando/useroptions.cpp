@@ -24,6 +24,7 @@
 //
 
 #include "useroptions.h"
+#include "language.h"
 
 #include "_globals.h"
 #include "hdtexture.h"
@@ -98,13 +99,14 @@ cRegistryInt cUserOptions::BumpMaps(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"B
 cRegistryInt cUserOptions::SmoothSilhouettes(						APPLICATION_SUB_KEY_NAME_OPTIONS,	"SmoothSilhouettes",					0);
 cRegistryInt cUserOptions::SoftParticles(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"SoftParticles",						0);
 cRegistryInt cUserOptions::VolumetricFog(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"VolumetricFog",						0);
+cRegistryInt cUserOptions::VolumetricFogQuality(					APPLICATION_SUB_KEY_NAME_OPTIONS,	"VolumetricFogQuality",				2);
 cRegistryInt cUserOptions::VolumetricSmoke(						APPLICATION_SUB_KEY_NAME_OPTIONS,	"VolumetricSmoke",					1);
 cRegistryInt cUserOptions::DynamicLights(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DynamicLights",						0);
 cRegistryInt cUserOptions::EmissiveLights(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"EmissiveLights",						0);
 cRegistryInt cUserOptions::Water(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Water",								0);
 cRegistryInt cUserOptions::Grass(									APPLICATION_SUB_KEY_NAME_OPTIONS,	"Grass",								1);
 cRegistryInt cUserOptions::FieldOfView(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"FieldOfView",							0);
-cRegistryInt cUserOptions::HudScale(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"HudScale",								100);
+cRegistryInt cUserOptions::HudScale(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"HudScale",								0);		// automatic: 100% up to 720 lines, 200% at 1440
 cRegistryInt cUserOptions::MotionBlur(								APPLICATION_SUB_KEY_NAME_OPTIONS,	"MotionBlur",							0);
 cRegistryInt cUserOptions::DepthOfField(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DepthOfField",							0);
 cRegistryInt cUserOptions::DrawDistance(							APPLICATION_SUB_KEY_NAME_OPTIONS,	"DrawDistance",							100);
@@ -158,6 +160,7 @@ cUserOptions::ParseResult cUserOptions::Parse_Command_Line(int argc, char *argv[
 		Rhi_Set_Enhancement(RhiEnhancement::SMOOTH_SILHOUETTES, SmoothSilhouettes.Get() != 0);
 		Rhi_Set_Enhancement(RhiEnhancement::SOFT_PARTICLES, SoftParticles.Get() != 0);
 		Rhi_Set_Enhancement(RhiEnhancement::VOLUMETRIC_FOG, VolumetricFog.Get() != 0);
+		Rhi_Set_Volumetric_Fog_Quality(VolumetricFogQuality.Get());
 		Rhi_Set_Enhancement(RhiEnhancement::VOLUMETRIC_SMOKE, VolumetricSmoke.Get() != 0);
 		Rhi_Set_Enhancement(RhiEnhancement::DYNAMIC_LIGHTS, DynamicLights.Get() != 0);
 		Rhi_Set_Enhancement(RhiEnhancement::HDR, Hdr.Get() != 0);
@@ -340,6 +343,17 @@ cUserOptions::ParseResult cUserOptions::Parse_Command_Line(int argc, char *argv[
 			continue;
 		}
 
+		if (strcmp(cmd, "--language") == 0) {
+			// Language of the texts for this run: --language en|de|fr
+			if (i + 1 >= argc) {
+				retcode = FAILURE;
+				break;
+			}
+			GameLanguage::Set_Override(argv[i + 1]);
+			i++;
+			continue;
+		}
+
 		if (strcmp(cmd, "--max-fps") == 0) {
 			// Frame limiter: --max-fps <frames per second, 0 = off>
 			if (i + 1 >= argc) {
@@ -352,7 +366,7 @@ cUserOptions::ParseResult cUserOptions::Parse_Command_Line(int argc, char *argv[
 		}
 
 		if (strcmp(cmd, "--fov") == 0 || strcmp(cmd, "--hud-scale") == 0) {
-			// --fov <degrees, 0 = original>; --hud-scale <percent, 100 = original> | auto
+			// --fov <degrees, 0 = automatic, 1 = original stretched>; --hud-scale <percent, 100 = original> | auto
 			if (i + 1 >= argc) {
 				retcode = FAILURE;
 				break;
@@ -587,7 +601,7 @@ void cUserOptions::Print_Command_Line_Help(bool error)
 	fprintf(file, "    [--motion-blur|--depth-of-field on|off]\n");
 	fprintf(file, "    [--draw-distance PERCENT (100..300)] [--max-lod on|off] [--reflex off|on|boost]\n");
 	fprintf(file, "    [--raw-mouse|--headphone-audio|--reverb|--debris|--lock-mouse on|off]\n");
-	fprintf(file, "    [--fov DEGREES (0 = original)] [--hud-scale PERCENT|auto] [--max-fps FPS (0 = off)]\n");
+	fprintf(file, "    [--fov DEGREES (0 = automatic, 1 = original stretched)] [--hud-scale PERCENT|auto] [--max-fps FPS (0 = off)] [--language en|de|fr]\n");
 }
 
 

@@ -11,6 +11,11 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 #extension GL_EXT_nonuniform_qualifier : require
 
+#ifndef RT_TILES_ACCESS
+#define RT_TILES_ACCESS readonly
+#endif
+#include "rt_tiles.glsl"
+
 const uint RT_MATERIAL_ALPHA = 1u;
 const uint RT_MATERIAL_UV = 2u;
 const uint RT_MATERIAL_COLOR = 4u;
@@ -62,6 +67,7 @@ struct RtMaterial	// vk_raytrace.cpp RtMaterial
 	uint surface;		// RT_SURFACE_* (RT_REFLECT_GLOSSY), + RT_SURFACE_MATERIAL data
 	float sun_ratio;	// sunlit dynamic draws: sun diffuse / the rest of the draw's light (0: unknown)
 	float bump_scale;	// prelit: strength of the surface detail
+	vec4 to_world[3];	// the instance's transform, by rows
 };
 
 // Grass blades (vk_grass.cpp) are not in the scene: their pixels are lit like the ground below them.
@@ -164,6 +170,42 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RtC
 int rt_material_index(int custom)
 {
 	return (custom >> 2) - 1;
+}
+
+// As rayQueryGetIntersectionObjectToWorldEXT returns it.
+mat4x3 rt_to_world(RtMaterial m)
+{
+	return transpose(mat3x4(m.to_world[0], m.to_world[1], m.to_world[2]));
+}
+
+// The surface a pixel shows, found once per frame by rt_surface.comp. Grass: the ground below it.
+struct RtSurface
+{
+	bool found;			// false: nothing in the scene matches the pixel's depth
+	int custom;			// instanceCustomIndex
+	int primitive;
+	vec2 barycentrics;
+	float t;			// distance along the ray from the eye (grass: along its own ray)
+};
+layout(set = 1, binding = 6) uniform usampler2D rt_surfaces;
+
+uvec4 rt_pack_surface(int custom, int primitive, vec2 barycentrics, float t)
+{
+	uvec2 b = uvec2(clamp(barycentrics, 0.0, 1.0) * 16777215.0 + 0.5);
+	uint i = uint(primitive);
+	return uvec4(b.x | (i << 24), b.y | (((i >> 8) & 0xFFu) << 24), (uint(custom) & 0x7FFFFFu) | 0x800000u | ((i >> 16) << 24), floatBitsToUint(t));
+}
+
+RtSurface rt_surface(ivec2 p)
+{
+	uvec4 v = texelFetch(rt_surfaces, p, 0);
+	RtSurface s;
+	s.found = (v.z & 0x800000u) != 0u;
+	s.custom = int(v.z & 0x7FFFFFu);
+	s.primitive = int((v.x >> 24) | ((v.y >> 24) << 8) | ((v.z >> 24) << 16));
+	s.barycentrics = vec2(v.xy & 0xFFFFFFu) / 16777215.0;
+	s.t = uintBitsToFloat(v.w);
+	return s;
 }
 
 uvec3 rt_triangle(RtMaterial m, int primitive)

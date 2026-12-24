@@ -52,6 +52,10 @@
 #include "timemgr.h"
 #include "_globals.h"
 #include "resolutionchange.h"
+#include "language.h"
+#include "localtext.h"
+#include "optionnotes.h"
+#include "translatedb.h"
 #include "rddesc.h"
 #include "win.h"
 #include "rhi/rhi.h"
@@ -91,7 +95,7 @@ static void Fill_Render_Scale_Combo (ComboBoxCtrlClass *combo, int upscaler, int
 		} else if (upscaler == int(RhiUpscaler::FSR)) {
 			name = RenderScales[i].FsrName;
 		}
-		combo->Add_String (name);
+		combo->Add_String (Local_Text (name));
 		combo->Set_Item_Data (i, uintptr_t(RenderScales[i].Percent));
 		if (std::abs (RenderScales[i].Percent - percent) < std::abs (RenderScales[selected].Percent - percent)) {
 			selected = i;
@@ -100,9 +104,9 @@ static void Fill_Render_Scale_Combo (ComboBoxCtrlClass *combo, int upscaler, int
 	combo->Set_Curr_Sel (selected);
 }
 
-// FOV (0 = original), HUD scale (percent, 0 = automatic) and frame limit (0 = off) choices.
+// FOV (0 = original in its right proportions, 1 = original stretched from 4:3), HUD scale (percent, 0 = automatic) and frame limit (0 = off) choices.
 static const struct { int Value; const unichar_t *Name; } FovChoices[] = {
-	{ 0, U_CHAR("Original") }, { 75, U_CHAR("75") }, { 80, U_CHAR("80") }, { 85, U_CHAR("85") }, { 90, U_CHAR("90") },
+	{ 0, U_CHAR("Auto") }, { 1, U_CHAR("Original") }, { 75, U_CHAR("75") }, { 80, U_CHAR("80") }, { 85, U_CHAR("85") }, { 90, U_CHAR("90") },
 	{ 95, U_CHAR("95") }, { 100, U_CHAR("100") }, { 110, U_CHAR("110") },
 };
 static const struct { int Value; const unichar_t *Name; } HudChoices[] = {
@@ -110,6 +114,10 @@ static const struct { int Value; const unichar_t *Name; } HudChoices[] = {
 };
 static const struct { int Value; const unichar_t *Name; } DrawDistanceChoices[] = {
 	{ 100, U_CHAR("Original") }, { 150, U_CHAR("150%") }, { 200, U_CHAR("200%") }, { 300, U_CHAR("300%") },
+};
+
+static const struct { int Value; const unichar_t *Name; } FogChoices[] = {
+	{ 0, U_CHAR("Off") }, { 1, U_CHAR("Low") }, { 2, U_CHAR("Medium") }, { 3, U_CHAR("High") },
 };
 
 static const struct { int Value; const unichar_t *Name; } FpsChoices[] = {
@@ -125,7 +133,7 @@ static void Fill_Choice_Combo (ComboBoxCtrlClass *combo, const T (&choices)[N], 
 	}
 	int selected = 0;
 	for (int i = 0; i < N; ++i) {
-		combo->Add_String (choices[i].Name);
+		combo->Add_String (Local_Text (choices[i].Name));
 		combo->Set_Item_Data (i, uintptr_t(choices[i].Value));
 		if (choices[i].Value == current) {
 			selected = i;
@@ -238,7 +246,7 @@ static void Fill_Resolution_Combo (ComboBoxCtrlClass *combo, int cur_width, int 
 			text.Format (U_CHAR("%d x %d"), sizes[i].first, sizes[i].second);
 		}
 		if (sizes[i].first == monitor_w && sizes[i].second == monitor_h) {
-			text += U_CHAR("  - native");
+			text += Local_Text (U_CHAR("  - native"));
 			native = int(i);
 		}
 		combo->Add_String (text);
@@ -261,7 +269,7 @@ static void Fill_Display_Mode_Combo (ComboBoxCtrlClass *combo, int mode)
 		{ U_CHAR("Windowed"), DX8Wrapper::DISPLAY_MODE_WINDOWED },
 	};
 	for (int i = 0; i < 3; ++i) {
-		combo->Add_String (modes[i].Name);
+		combo->Add_String (Local_Text (modes[i].Name));
 		combo->Set_Item_Data (i, uintptr_t(modes[i].Mode));
 		if (modes[i].Mode == mode) {
 			combo->Set_Curr_Sel (i);
@@ -283,6 +291,7 @@ int DlgConfigVideoTabClass::ContrastLevel	  = CONTRAST_SLIDER_DEFAULT;
 int DlgConfigVideoTabClass::PendingWidth	  = 0;
 int DlgConfigVideoTabClass::PendingHeight  = 0;
 int DlgConfigVideoTabClass::PendingMode	  = -1;
+bool DlgConfigVideoTabClass::PendingConfirm = false;
 
 
 ////////////////////////////////////////////////////////////////
@@ -345,6 +354,15 @@ DlgConfigVideoTabClass::On_Init_Dialog (void)
 	Fill_Resolution_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_RESOLUTION), width, height, ShownMode);
 	ShownWidth = width;
 	ShownHeight = height;
+	if (ComboBoxCtrlClass *languages = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LANGUAGE_COMBO)) {
+		for (int i = 0; i < GameLanguage::Get_Count (); ++i) {
+			languages->Add_String (GameLanguage::Get_Name (i));
+			languages->Set_Item_Data (i, uintptr_t(GameLanguage::Get_ID (i)));
+			if (GameLanguage::Get_ID (i) == int(TranslateDBClass::Get_Current_Language ())) {
+				languages->Set_Curr_Sel (i);
+			}
+		}
+	}
 	ShownLock = (cUserOptions::LockMouse.Get () != 0);
 	Check_Dlg_Button (IDC_LOCK_MOUSE_CHECK, ShownLock);
 	Enable_Dlg_Item (IDC_DISPLAY_DRIVER,	false);
@@ -402,7 +420,11 @@ DlgConfigVideoTabClass::On_Destroy (void)
 		DirectInput::Set_Mouse_Lock (lock);
 	}
 
-	// OpenW3D: a new resolution or display mode applies when the configuration screen closes.
+	// OpenW3D: a new language, resolution or display mode applies when the configuration screen closes.
+	int language = 0;
+	if (Get_Choice ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LANGUAGE_COMBO), language)) {
+		GameLanguage::Request (language);
+	}
 	const int mode = Selected_Display_Mode ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_DISPLAY_MODE_COMBO));
 	ComboBoxCtrlClass *combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_RESOLUTION);
 	if (combo != nullptr && combo->Get_Curr_Sel () >= 0) {
@@ -415,6 +437,7 @@ DlgConfigVideoTabClass::On_Destroy (void)
 			PendingWidth = w;
 			PendingHeight = h;
 			PendingMode = (mode != ShownMode) ? mode : -1;
+			PendingConfirm = true;
 		}
 	}
 }
@@ -438,7 +461,35 @@ DlgConfigVideoTabClass::On_ComboBoxCtrl_Sel_Change (ComboBoxCtrlClass *combo_ctr
 		}
 		Fill_Resolution_Combo (res, w, h, Selected_Display_Mode (combo_ctrl));
 	}
+	Update_Note ();
 	ChildDialogClass::On_ComboBoxCtrl_Sel_Change (combo_ctrl, ctrl_id, old_sel, new_sel);
+}
+
+
+////////////////////////////////////////////////////////////////
+//
+//	Update_Note (OpenW3D): how to apply what was changed; empty until something was
+//
+////////////////////////////////////////////////////////////////
+void
+DlgConfigVideoTabClass::Update_Note (void)
+{
+	ComboBoxCtrlClass *res = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_RESOLUTION);
+	bool display = Selected_Display_Mode ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_DISPLAY_MODE_COMBO)) != ShownMode;
+	if (res != nullptr && res->Get_Curr_Sel () >= 0) {
+		const uintptr_t data = res->Get_Item_Data (res->Get_Curr_Sel ());
+		display = display || int(data >> 16) != ShownWidth || int(data & 0xFFFF) != ShownHeight;
+	}
+	int id = int(TranslateDBClass::Get_Current_Language ());
+	Get_Choice ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LANGUAGE_COMBO), id);
+	const bool language = id != int(TranslateDBClass::Get_Current_Language ());
+
+	DialogControlClass *note = Get_Dlg_Item (IDC_VIDEO_NOTE);
+	if (display || language) {
+		note->Set_Text (Local_Text (display && language ? U_CHAR("Press Back to apply the changes.") :
+			display ? U_CHAR("Press Back to apply the new resolution or display mode.") : U_CHAR("Press Back to change the language.")));
+	}
+	note->Show (display || language);
 }
 
 
@@ -459,6 +510,8 @@ DlgConfigVideoTabClass::Apply_Pending_Resolution (void)
 	const int mode = (PendingMode >= 0) ? PendingMode : cur_mode;
 	PendingWidth = PendingHeight = 0;
 	PendingMode = -1;
+	const bool confirm = PendingConfirm;
+	PendingConfirm = false;
 
 	int cur_width = 0, cur_height = 0, bits = 0;
 	bool windowed = false;
@@ -485,6 +538,9 @@ DlgConfigVideoTabClass::Apply_Pending_Resolution (void)
 	Screen_Resolution_Reopen_Menus ();	// open menus are laid out in pixels: rebuild them
 	WW3D::Registry_Save_Render_Device (APPLICATION_SUB_KEY_NAME_RENDER);
 	WWRELEASE_SAY (("Resolution changed to %d x %d, %s\n", width, height, mode_names[mode]));
+	if (confirm) {
+		OptionNotes::Confirm_Resolution (cur_mode, cur_width, cur_height);
+	}
 }
 
 
@@ -562,8 +618,8 @@ DlgConfigEnhancementsTabClass::On_Init_Dialog (void)
 	//
 	ComboBoxCtrlClass *combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_UPSCALER_COMBO);
 	if (combo != nullptr) {
-		combo->Add_String (U_CHAR("Off (bilinear)"));
-		combo->Add_String (U_CHAR("TAAU (built-in)"));
+		combo->Add_String (Local_Text (U_CHAR("Off (bilinear)")));
+		combo->Add_String (Local_Text (U_CHAR("TAAU (built-in)")));
 		combo->Add_String (U_CHAR("NVIDIA DLSS"));
 		combo->Add_String (U_CHAR("AMD FSR"));
 	}
@@ -591,7 +647,8 @@ DlgConfigEnhancementsTabClass::On_Init_Dialog (void)
 	Check_Dlg_Button (IDC_BUMP_MAPS_CHECK, cUserOptions::BumpMaps.Get () != 0);
 	Check_Dlg_Button (IDC_SMOOTH_SILHOUETTES_CHECK, cUserOptions::SmoothSilhouettes.Get () != 0);
 	Check_Dlg_Button (IDC_SOFT_PARTICLES_CHECK, cUserOptions::SoftParticles.Get () != 0);
-	Check_Dlg_Button (IDC_VOLUMETRIC_FOG_CHECK, cUserOptions::VolumetricFog.Get () != 0);
+	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_FOG_QUALITY_COMBO), FogChoices,
+		cUserOptions::VolumetricFog.Get () != 0 ? std::min (std::max (cUserOptions::VolumetricFogQuality.Get (), 1), 3) : 0);
 	Check_Dlg_Button (IDC_VOLUMETRIC_SMOKE_CHECK, cUserOptions::VolumetricSmoke.Get () != 0);
 	Check_Dlg_Button (IDC_HD_TEXTURES_CHECK, cUserOptions::HDTexturesOption.Get () != 0);
 	Check_Dlg_Button (IDC_DYNAMIC_LIGHTS_CHECK, cUserOptions::DynamicLights.Get () != 0);
@@ -608,6 +665,7 @@ DlgConfigEnhancementsTabClass::On_Init_Dialog (void)
 	Check_Dlg_Button (IDC_HEADPHONE_AUDIO_CHECK, cUserOptions::HeadphoneAudio.Get () != 0);
 	Check_Dlg_Button (IDC_REVERB_CHECK, cUserOptions::Reverb.Get () != 0);
 	Check_Dlg_Button (IDC_DEBRIS_CHECK, cUserOptions::Debris.Get () != 0);
+	Get_Dlg_Item (IDC_RESTART_NOTE)->Set_Text_Color (Vector3 (1.0F, 1.0F, 1.0F));
 	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_DRAW_DISTANCE_COMBO), DrawDistanceChoices, cUserOptions::DrawDistance.Get ());
 	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_FOV_COMBO), FovChoices, cUserOptions::FieldOfView.Get ());
 	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_HUD_SCALE_COMBO), HudChoices, cUserOptions::HudScale.Get ());
@@ -636,29 +694,37 @@ DlgConfigEnhancementsTabClass::On_Destroy (void)
 {
 	ComboBoxCtrlClass *combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_UPSCALER_COMBO);
 	if (combo != nullptr && combo->Get_Curr_Sel () >= 0) {
-		cUserOptions::Upscaler.Set (combo->Get_Curr_Sel ());
+		OptionNotes::Set_Restart_Option (cUserOptions::Upscaler, "Upscaler", combo->Get_Curr_Sel ());
 	}
 	combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_RENDER_SCALE_COMBO);
 	if (combo != nullptr && combo->Get_Curr_Sel () >= 0) {
-		cUserOptions::RenderScalePercent.Set (int(combo->Get_Item_Data (combo->Get_Curr_Sel ())));
+		OptionNotes::Set_Restart_Option (cUserOptions::RenderScalePercent, "RenderScalePercent", int(combo->Get_Item_Data (combo->Get_Curr_Sel ())));
 	}
-	cUserOptions::RayTracedShadows.Set (Is_Dlg_Button_Checked (IDC_RT_SHADOWS_CHECK) ? 1 : 0);
-	cUserOptions::RayTracedAO.Set (Is_Dlg_Button_Checked (IDC_RT_AO_CHECK) ? 1 : 0);
-	cUserOptions::RayTracedReflections.Set (Is_Dlg_Button_Checked (IDC_RT_REFLECTIONS_CHECK) ? 1 : 0);
-	cUserOptions::RayTracedGI.Set (Is_Dlg_Button_Checked (IDC_RT_GI_CHECK) ? 1 : 0);
-	cUserOptions::RayTracedRelight.Set (Is_Dlg_Button_Checked (IDC_RT_RELIGHT_CHECK) ? 1 : 0);
-	cUserOptions::BumpMaps.Set (Is_Dlg_Button_Checked (IDC_BUMP_MAPS_CHECK) ? 1 : 0);
-	cUserOptions::SmoothSilhouettes.Set (Is_Dlg_Button_Checked (IDC_SMOOTH_SILHOUETTES_CHECK) ? 1 : 0);
-	cUserOptions::SoftParticles.Set (Is_Dlg_Button_Checked (IDC_SOFT_PARTICLES_CHECK) ? 1 : 0);
-	cUserOptions::VolumetricFog.Set (Is_Dlg_Button_Checked (IDC_VOLUMETRIC_FOG_CHECK) ? 1 : 0);
-	cUserOptions::VolumetricSmoke.Set (Is_Dlg_Button_Checked (IDC_VOLUMETRIC_SMOKE_CHECK) ? 1 : 0);
-	cUserOptions::HDTexturesOption.Set (Is_Dlg_Button_Checked (IDC_HD_TEXTURES_CHECK) ? 1 : 0);
-	cUserOptions::DynamicLights.Set (Is_Dlg_Button_Checked (IDC_DYNAMIC_LIGHTS_CHECK) ? 1 : 0);
-	cUserOptions::EmissiveLights.Set (Is_Dlg_Button_Checked (IDC_EMISSIVE_LIGHTS_CHECK) ? 1 : 0);
-	cUserOptions::Water.Set (Is_Dlg_Button_Checked (IDC_WATER_CHECK) ? 1 : 0);
-	cUserOptions::Grass.Set (Is_Dlg_Button_Checked (IDC_GRASS_CHECK) ? 1 : 0);
-	cUserOptions::Hdr.Set (Is_Dlg_Button_Checked (IDC_HDR_CHECK) ? 1 : 0);
-	cUserOptions::LitDecals.Set (Is_Dlg_Button_Checked (IDC_LIT_DECALS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RayTracedShadows, "RayTracedShadows", Is_Dlg_Button_Checked (IDC_RT_SHADOWS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RayTracedAO, "RayTracedAO", Is_Dlg_Button_Checked (IDC_RT_AO_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RayTracedReflections, "RayTracedReflections", Is_Dlg_Button_Checked (IDC_RT_REFLECTIONS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RayTracedGI, "RayTracedGI", Is_Dlg_Button_Checked (IDC_RT_GI_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RayTracedRelight, "RayTracedRelight", Is_Dlg_Button_Checked (IDC_RT_RELIGHT_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::BumpMaps, "BumpMaps", Is_Dlg_Button_Checked (IDC_BUMP_MAPS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::SmoothSilhouettes, "SmoothSilhouettes", Is_Dlg_Button_Checked (IDC_SMOOTH_SILHOUETTES_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::SoftParticles, "SoftParticles", Is_Dlg_Button_Checked (IDC_SOFT_PARTICLES_CHECK) ? 1 : 0);
+	{
+		int fog = 0;		// the switch and the quality are separate settings
+		if (Get_Choice ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_FOG_QUALITY_COMBO), fog)) {
+			OptionNotes::Set_Restart_Option (cUserOptions::VolumetricFog, "VolumetricFog", fog != 0 ? 1 : 0);
+			if (fog != 0) {
+				OptionNotes::Set_Restart_Option (cUserOptions::VolumetricFogQuality, "VolumetricFogQuality", fog);
+			}
+		}
+	}
+	OptionNotes::Set_Restart_Option (cUserOptions::VolumetricSmoke, "VolumetricSmoke", Is_Dlg_Button_Checked (IDC_VOLUMETRIC_SMOKE_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::HDTexturesOption, "HDTexturesOption", Is_Dlg_Button_Checked (IDC_HD_TEXTURES_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::DynamicLights, "DynamicLights", Is_Dlg_Button_Checked (IDC_DYNAMIC_LIGHTS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::EmissiveLights, "EmissiveLights", Is_Dlg_Button_Checked (IDC_EMISSIVE_LIGHTS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::Water, "Water", Is_Dlg_Button_Checked (IDC_WATER_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::Grass, "Grass", Is_Dlg_Button_Checked (IDC_GRASS_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::Hdr, "Hdr", Is_Dlg_Button_Checked (IDC_HDR_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::LitDecals, "LitDecals", Is_Dlg_Button_Checked (IDC_LIT_DECALS_CHECK) ? 1 : 0);
 	// Motion blur and depth of field are read every frame: they apply at once.
 	cUserOptions::MotionBlur.Set (Is_Dlg_Button_Checked (IDC_MOTION_BLUR_CHECK) ? 1 : 0);
 	cUserOptions::DepthOfField.Set (Is_Dlg_Button_Checked (IDC_DEPTH_OF_FIELD_CHECK) ? 1 : 0);
@@ -669,7 +735,7 @@ DlgConfigEnhancementsTabClass::On_Destroy (void)
 	cUserOptions::Debris.Set (Is_Dlg_Button_Checked (IDC_DEBRIS_CHECK) ? 1 : 0);
 	DebrisManager::Set_Enabled (cUserOptions::Debris.Get () != 0);
 	// Raw mouse applies after a restart; headphone audio and reverb switch live.
-	cUserOptions::RawMouse.Set (Is_Dlg_Button_Checked (IDC_RAW_MOUSE_CHECK) ? 1 : 0);
+	OptionNotes::Set_Restart_Option (cUserOptions::RawMouse, "RawMouse", Is_Dlg_Button_Checked (IDC_RAW_MOUSE_CHECK) ? 1 : 0);
 	{
 		const bool headphones = Is_Dlg_Button_Checked (IDC_HEADPHONE_AUDIO_CHECK);
 		if (headphones != (cUserOptions::HeadphoneAudio.Get () != 0)) {
@@ -686,7 +752,7 @@ DlgConfigEnhancementsTabClass::On_Destroy (void)
 	{
 		const bool reflex = Is_Dlg_Button_Checked (IDC_REFLEX_CHECK);
 		if (reflex != (cUserOptions::Reflex.Get () != 0)) {
-			cUserOptions::Reflex.Set (reflex ? 1 : 0);
+			OptionNotes::Set_Restart_Option (cUserOptions::Reflex, "Reflex", reflex ? 1 : 0);
 		}
 	}
 	PhysicsSceneClass::Set_Max_LOD_Detail (cUserOptions::MaxLodDetail.Get () != 0);
@@ -706,6 +772,7 @@ DlgConfigEnhancementsTabClass::On_Destroy (void)
 	if (Get_Choice ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_HUD_SCALE_COMBO), value)) {
 		cUserOptions::HudScale.Set (value);
 		Render2DClass::Set_UI_Scale (float(value) / 100.0f);
+		HUD_Scale_Changed ();
 	}
 	if (Get_Choice ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_MAX_FPS_COMBO), value)) {
 		cUserOptions::MaxFps.Set (value);

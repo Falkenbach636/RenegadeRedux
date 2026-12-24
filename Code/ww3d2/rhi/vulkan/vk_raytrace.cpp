@@ -254,13 +254,14 @@ struct RtMaterial
 	uint32_t surface;		// RT_SURFACE_* (RT_REFLECT_GLOSSY), + RT_SURFACE_MATERIAL data
 	float sun_ratio;		// sunlit dynamic draws: sun diffuse / the rest of the draw's light (0: unknown)
 	float bump_scale;		// prelit: strength of the surface detail (rt_relight.comp)
+	float to_world[12];		// the instance's transform
 };
-static_assert(sizeof(RtMaterial) == 96, "std430 layout of rt_common.glsl");
+static_assert(sizeof(RtMaterial) == 144, "std430 layout of rt_common.glsl");
 const uint32_t RT_MATERIAL_ALPHA = 1, RT_MATERIAL_UV = 2, RT_MATERIAL_COLOR = 4, RT_MATERIAL_DYNAMIC = 8, RT_MATERIAL_NORMAL = 16,
 	RT_MATERIAL_GI = 32, RT_MATERIAL_DIFFUSE_VERTEX = 64, RT_MATERIAL_AMBIENT_VERTEX = 128, RT_MATERIAL_CONTAINS_EYE = 256,
 	RT_MATERIAL_RELIGHT = 512, RT_MATERIAL_VIEW_MODEL = 1024;
 const uint32_t RT_TEXTURES = 1024;
-const uint32_t RT_MAX_MATERIALS = (1u << 22) - 2;
+const uint32_t RT_MAX_MATERIALS = (1u << 21) - 2;		// (rt_pack_surface has 23 bits for the custom index)
 const size_t RT_MAX_LIGHTS = 2048;			// local lights per frame (indices go through RGBA16F reservoirs)
 const uint32_t RT_GRID_MAX_PER_CELL = 32;	// lights listed per grid cell (the strongest kept)
 const VkDeviceSize RT_LIGHTS_HEADER = 144;	// rt_common.glsl RtLights header
@@ -355,26 +356,30 @@ bool Device::Create_Rt_Resources(void)
 		return false;
 	}
 	// Set 1: materials and their textures, written once per frame (one set per frame slot).
-	VkDescriptorSetLayoutBinding material_bindings[5] = {
+	VkDescriptorSetLayoutBinding material_bindings[8] = {
 		{ 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
 		{ 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, RT_TEXTURES, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
 		{ 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },	// local lights
 		{ 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },	// their grid
 		{ 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },	// relighting exposure sums
+		{ 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },	// tiles with work (vk_surface.cpp)
+		{ 6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },	// the surface each pixel shows
+		{ 7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },		// the same, to write it
 	};
 	VkDescriptorSetLayoutCreateInfo material_info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-	material_info.bindingCount = 5;
+	material_info.bindingCount = 8;
 	material_info.pBindings = material_bindings;
 	if (vkCreateDescriptorSetLayout(Dev, &material_info, nullptr, &RtMaterialSetLayout) != VK_SUCCESS) {
 		return false;
 	}
-	const VkDescriptorPoolSize pool_sizes[2] = {
-		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FRAME_COUNT },
-		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, RT_TEXTURES * FRAME_COUNT },
+	const VkDescriptorPoolSize pool_sizes[3] = {
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * FRAME_COUNT },
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (RT_TEXTURES + 1) * FRAME_COUNT },
+		{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, FRAME_COUNT },
 	};
 	VkDescriptorPoolCreateInfo pool_info = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 	pool_info.maxSets = FRAME_COUNT;
-	pool_info.poolSizeCount = 2;
+	pool_info.poolSizeCount = 3;
 	pool_info.pPoolSizes = pool_sizes;
 	if (vkCreateDescriptorPool(Dev, &pool_info, nullptr, &RtMaterialPool) != VK_SUCCESS) {
 		return false;
@@ -457,24 +462,27 @@ bool Device::Create_Rt_Resources(void)
 	if (const char *relight = getenv("OPENW3D_RT_RELIGHT")) {
 		RtRelightStrength = std::min(std::max(float(atof(relight)), 0.0f), 1.0f);	// 0 off, 1 the bake fully replaced
 	}
-	RtRelightSamples = env_int("OPENW3D_RT_RELIGHT_SAMPLES", RtRelightSamples, 1, 32);
+	// (a temporal upscaler averages the noise of fewer rays)
+	RtRelightSamples = env_int("OPENW3D_RT_RELIGHT_SAMPLES", Rhi_Get_Upscaler() != RhiUpscaler::NONE ? 2 : 4, 1, 32);
 	RtRelightDebug = env_int("OPENW3D_RT_RELIGHT_DEBUG", 0, 0, 4);
 	// Surface detail on prelit geometry comes with the bump map option (with or without relighting).
 	RtRelightBump = env_float("OPENW3D_RT_RELIGHT_BUMP", BumpStrength > 0.0f ? 8.0f * BumpStrength : 0.0f, 0.0f, 20.0f);
 	RtDenoisePasses = env_int("OPENW3D_RT_DENOISE", RtDenoisePasses, 0, 5);
 	RtSunAngle = env_float("OPENW3D_RT_SUN_ANGLE", RtSunAngle, 0.0f, 0.2f);
 	// Fixed settings of the lighting pass as specialization constants (ids 0..2).
-	struct { int32_t shadow_samples, ao_samples; float sun_angle; } spec_data = { RtShadowSamples, RtAoSamples, RtSunAngle };
-	const VkSpecializationMapEntry spec_entries[3] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 } };
-	const VkSpecializationInfo spec = { 3, spec_entries, sizeof(spec_data), &spec_data };
+	struct { int32_t shadow_samples, ao_samples; float sun_angle; int32_t list; } spec_data = { RtShadowSamples, RtAoSamples, RtSunAngle, RT_TILES_LIGHT };
+	const VkSpecializationMapEntry spec_entries[4] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 10, 12, 4 } };
+	const VkSpecializationInfo spec = { 4, spec_entries, sizeof(spec_data), &spec_data };
 	RtLightingPipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_lighting_comp_spv, sizeof(rt_lighting_comp_spv), &spec);
-	RtDenoisePipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_denoise_comp_spv, sizeof(rt_denoise_comp_spv));
+	const VkSpecializationMapEntry list_entry = { 10, 12, 4 };
+	const VkSpecializationInfo list_spec = { 1, &list_entry, sizeof(spec_data), &spec_data };
+	RtDenoisePipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_denoise_comp_spv, sizeof(rt_denoise_comp_spv), &list_spec);
 	RtCompositePipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_composite_comp_spv, sizeof(rt_composite_comp_spv));
 	RtReflectPipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_reflect_comp_spv, sizeof(rt_reflect_comp_spv));
 	{
-		struct { int32_t samples; float range; } gi_data = { RtGiSamples, RtGiRange };
-		const VkSpecializationMapEntry gi_entries[2] = { { 0, 0, 4 }, { 1, 4, 4 } };
-		const VkSpecializationInfo gi_spec = { 2, gi_entries, sizeof(gi_data), &gi_data };
+		struct { int32_t samples; float range; int32_t list; } gi_data = { RtGiSamples, RtGiRange, RT_TILES_GI };
+		const VkSpecializationMapEntry gi_entries[3] = { { 0, 0, 4 }, { 1, 4, 4 }, { 10, 8, 4 } };
+		const VkSpecializationInfo gi_spec = { 3, gi_entries, sizeof(gi_data), &gi_data };
 		RtGiPipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_gi_comp_spv, sizeof(rt_gi_comp_spv), &gi_spec);
 		const int32_t mode = 1;
 		const VkSpecializationMapEntry mode_entry = { 0, 0, 4 };
@@ -489,12 +497,13 @@ bool Device::Create_Rt_Resources(void)
 	}
 	if (RtLightingPipeline == VK_NULL_HANDLE || RtDenoisePipeline == VK_NULL_HANDLE || RtCompositePipeline == VK_NULL_HANDLE ||
 		RtReflectPipeline == VK_NULL_HANDLE || RtGiPipeline == VK_NULL_HANDLE || RtGiDenoisePipeline == VK_NULL_HANDLE || RtGiApplyPipeline == VK_NULL_HANDLE ||
-		RtRelightPipeline == VK_NULL_HANDLE || RtRelightApplyPipeline == VK_NULL_HANDLE) {
+		RtRelightPipeline == VK_NULL_HANDLE || RtRelightApplyPipeline == VK_NULL_HANDLE || !Create_Surface_Pipelines()) {
 		Log("RT: lighting pipeline creation failed%c", 10);
 		return false;
 	}
 	// The scene is only built when a pass traces rays.
 	VolumetricOn = Rhi_Get_Enhancement(RhiEnhancement::VOLUMETRIC_FOG);
+	VolumetricFogQuality = Rhi_Get_Volumetric_Fog_Quality();
 	if (const char *volumetric = getenv("OPENW3D_VOLUMETRIC")) {
 		VolumetricOn = atoi(volumetric) != 0;
 	}
@@ -568,6 +577,8 @@ void Device::Destroy_Rt_Resources(void)
 	Destroy_Image_Deferred(RtOutput);
 	if (RtDebugPipeline) vkDestroyPipeline(Dev, RtDebugPipeline, nullptr);
 	if (RtQueryPool) vkDestroyQueryPool(Dev, RtQueryPool, nullptr);
+	if (RtMarkPool) vkDestroyQueryPool(Dev, RtMarkPool, nullptr);
+	RtMarkPool = VK_NULL_HANDLE;
 	if (RtMaterialPool) vkDestroyDescriptorPool(Dev, RtMaterialPool, nullptr);
 	if (RtMaterialSetLayout) vkDestroyDescriptorSetLayout(Dev, RtMaterialSetLayout, nullptr);
 	if (RtTextureSampler) vkDestroySampler(Dev, RtTextureSampler, nullptr);
@@ -580,6 +591,7 @@ void Device::Destroy_Rt_Resources(void)
 		Rt_Destroy_Buffer(frame.Lights, false);
 		Rt_Destroy_Buffer(frame.LightGrid, false);
 		Rt_Destroy_Buffer(frame.Stats, false);
+		Rt_Destroy_Buffer(frame.StatsRead, false);
 		Rt_Destroy_Buffer(frame.Smoke, false);
 	}
 	RtQueryPool = VK_NULL_HANDLE;
@@ -599,6 +611,7 @@ void Device::Destroy_Rt_Resources(void)
 	Destroy_Image_Deferred(RtRelight[1]);
 	Destroy_Image_Deferred(RtRelightBaked);
 	Destroy_Image_Deferred(RtFogHalf);
+	Destroy_Surface_Pipelines();
 	RtTransientKeys.clear();
 	RtPersistent.clear();
 	RtPersistentViews.clear();
@@ -711,7 +724,9 @@ bool Device::Rt_Record_Draw(D3DPRIMITIVETYPE type, INT base_vertex, UINT min_ind
 	}
 	const bool transient = (Stream->Desc.Usage & D3DUSAGE_DYNAMIC) != 0;	// skins: new vertices every frame
 
-	uint64_t key = Mix(base_key, (uint64_t(has_normal ? normal_offset : 0xFFFF) << 32) | (uint64_t(has_uv ? uv_offset : 0xFFFF) << 16) | (has_color ? color_offset : 0xFFFF));
+	// What stays is named by its contents, not by where it lies in the buffers (vk_geometry.cpp).
+	const uint64_t shape_key = transient ? base_key : Geometry_Key(vertex_begin, num_vertices, min_index, start_index, index_count);
+	uint64_t key = Mix(shape_key, (uint64_t(has_normal ? normal_offset : 0xFFFF) << 32) | (uint64_t(has_uv ? uv_offset : 0xFFFF) << 16) | (has_color ? color_offset : 0xFFFF));
 	if (transient) {
 		key = Mix(key, 0xD1);
 	}
@@ -1070,6 +1085,7 @@ void Device::Rt_End_World(VkCommandBuffer cmd)
 	}
 	frame.DeferredAs.clear();
 	Rt_Forget_Dead_Views();
+	Rt_Mark(cmd, nullptr);
 
 	Tree_Trace();
 
@@ -1228,6 +1244,13 @@ void Device::Rt_End_World(VkCommandBuffer cmd)
 	if (int(RtFrameCounter) == dump_frame) {
 		for (size_t i = 0; i < instances.size(); ++i) {
 			const VkTransformMatrixKHR &t = instances[i].transform;
+			for (const auto &b : RtBlases) {
+				if (b.second.Address == instances[i].accelerationStructureReference) {
+					Log("RT box %zu: tris %u alpha %d transient %d mask %u lo %.2f %.2f %.2f hi %.2f %.2f %.2f%c", i, b.second.Triangles, int(b.second.Alpha), int(b.second.Transient), unsigned(instances[i].mask),
+						b.second.Lo[0], b.second.Lo[1], b.second.Lo[2], b.second.Hi[0], b.second.Hi[1], b.second.Hi[2], 10);
+					break;
+				}
+			}
 			Log("RT dump %zu: blas %llx flags %u row0 %.3f %.3f %.3f %.2f row1 %.3f %.3f %.3f %.2f row2 %.3f %.3f %.3f %.2f%c", i,
 				(unsigned long long)instances[i].accelerationStructureReference, unsigned(instances[i].flags),
 				t.matrix[0][0], t.matrix[0][1], t.matrix[0][2], t.matrix[0][3], t.matrix[1][0], t.matrix[1][1], t.matrix[1][2], t.matrix[1][3],
@@ -1310,6 +1333,7 @@ void Device::Rt_End_World(VkCommandBuffer cmd)
 
 	// 4. Evict geometry nobody drew for a while (another level, destroyed objects, relocked buffers).
 	if ((RtFrameCounter & 63) == 0) {
+		Forget_Old_Geometry();
 		for (auto it = RtBlases.begin(); it != RtBlases.end();) {
 			if (RtFrameCounter - it->second.LastFrame > RT_EVICT_FRAMES) {
 				if (it->second.As != VK_NULL_HANDLE) {
@@ -1334,16 +1358,25 @@ void Device::Rt_End_World(VkCommandBuffer cmd)
 
 	// 5. Passes that trace rays.
 	if (RtTlasValid && HaveWorldCamera && SceneDepth.Image != VK_NULL_HANDLE) {
+		Rt_Mark(cmd, "scene");
+		if (!Rt_Surface_Pass(cmd)) {
+			return;
+		}
+		Rt_Mark(cmd, "surface");
 		if (Rt_Relight_On()) {
 			Rt_Relight_Passes(cmd);		// first: the shadow / AO mask leaves relit pixels alone
 		}
+		Rt_Mark(cmd, "relight");
 		if (Rt_Lighting_On()) {
 			Rt_Lighting_Passes(cmd);
 		}
+		Rt_Mark(cmd, "shadows+ao");
 		if (Rt_Gi_On() && RtStats.GiInstances > 0) {
 			Rt_Gi_Passes(cmd);
 		}
+		Rt_Mark(cmd, "indirect");
 		Rt_Weather_Pass(cmd);		// cloud shadows, wet ground
+		Rt_Mark(cmd, "weather");
 		if (WaterOn && RtStats.Water > 0) {
 			Rt_Water_Pass(cmd);
 		}
@@ -1351,17 +1384,21 @@ void Device::Rt_End_World(VkCommandBuffer cmd)
 		if (RtReflectionsInFrame) {
 			Rt_Reflection_Pass(cmd);
 		}
+		Rt_Mark(cmd, "water+reflections");
 		if ((DynamicLightsOn || EmissiveLightsOn) && RtFrameDynamicLights > 0) {
 			Rt_Dynamic_Light_Pass(cmd);
 		}
+		Rt_Mark(cmd, "lights");
 		Fire_Timestamp(cmd, false);
 		Rt_Smoke_Pass(cmd);		// before the fog: the smoke is inside the medium
 		Fire_Sparks_Pass(cmd);
 		Fire_Timestamp(cmd, true);
+		Rt_Mark(cmd, "smoke+fire");
 		if (VolumetricOn) {
 			Update_Volumetric_Medium();
 			Rt_Volumetric_Pass(cmd);
 		}
+		Rt_Mark(cmd, "fog");
 		if (RtDebugView != 0) {
 			Rt_Debug_Pass(cmd);
 		}
@@ -1755,6 +1792,7 @@ void Device::Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vec
 		}
 		material.sun_ratio = record.SunRatio;
 		material.bump_scale = record.BumpScale;
+		memcpy(material.to_world, record.Transform.matrix, sizeof(material.to_world));
 		if (record.Gi) {
 			material.flags |= RT_MATERIAL_GI | record.GiFlags;
 			memcpy(material.diffuse, record.Diffuse, sizeof(material.diffuse));
@@ -1788,7 +1826,7 @@ void Device::Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vec
 		memcpy(frame.Materials.Mapped, materials.data(), materials.size() * sizeof(RtMaterial));
 		vmaFlushAllocation(Allocator, frame.Materials.Allocation, 0, VK_WHOLE_SIZE);
 	}
-	if (frame.MaterialSet == VK_NULL_HANDLE || frame.Materials.Mapped == nullptr) {
+	if (frame.MaterialSet == VK_NULL_HANDLE || frame.Materials.Mapped == nullptr || !Rt_Ensure_Surface()) {
 		material_of_record.assign(records.size(), 0);
 		for (RtInstanceRecord &record : records) {
 			record.Alpha = false;
@@ -1917,17 +1955,20 @@ void Device::Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vec
 		vmaFlushAllocation(Allocator, frame.LightGrid.Allocation, 0, VK_WHOLE_SIZE);
 	}
 	// Relighting exposure: this slot's sums are from FRAME_COUNT frames ago (its fence has been waited).
+	// The sums are in GPU memory and copied for the CPU: the shader's atomics on memory the CPU can see cost 5 to 8 ms
+	// where that is system memory (PCs without Resizable BAR).
 	if (frame.Stats.Buffer == VK_NULL_HANDLE) {
-		Rt_Create_Buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, 16, frame.Stats);
-		if (frame.Stats.Mapped != nullptr) {
-			memset(frame.Stats.Mapped, 0, 64);
-			vmaFlushAllocation(Allocator, frame.Stats.Allocation, 0, VK_WHOLE_SIZE);
+		Rt_Create_Buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, 16, frame.Stats);
+		Rt_Create_Buffer(64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, 16, frame.StatsRead);
+		if (frame.StatsRead.Mapped != nullptr) {
+			memset(frame.StatsRead.Mapped, 0, 64);
+			vmaFlushAllocation(Allocator, frame.StatsRead.Allocation, 0, VK_WHOLE_SIZE);
 		}
 	}
-	if (frame.Stats.Mapped != nullptr) {
-		vmaInvalidateAllocation(Allocator, frame.Stats.Allocation, 0, VK_WHOLE_SIZE);
+	if (frame.StatsRead.Mapped != nullptr) {
+		vmaInvalidateAllocation(Allocator, frame.StatsRead.Allocation, 0, VK_WHOLE_SIZE);
 		uint32_t sums[3];
-		memcpy(sums, frame.Stats.Mapped, sizeof(sums));	// log2 new light, log2 baked light (+8, x 256), samples
+		memcpy(sums, frame.StatsRead.Mapped, sizeof(sums));	// log2 new light, log2 baked light (+8, x 256), samples
 		const float new_log = sums[2] ? float(sums[0]) / 256.0f / float(sums[2]) - 8.0f : 0.0f;
 		const float baked_log = sums[2] ? float(sums[1]) / 256.0f / float(sums[2]) - 8.0f : 0.0f;
 		if (sums[2] >= 64) {
@@ -1938,8 +1979,8 @@ void Device::Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vec
 		if (log_exposure && (RtFrameCounter % 30) == 0) {
 			Log("RT relight: samples %u, log-mean new %.3f baked %.3f, exposure %.3f%c", sums[2], std::exp2(new_log), std::exp2(baked_log), RtRelightExposure, 10);
 		}
-		memset(frame.Stats.Mapped, 0, 64);
-		vmaFlushAllocation(Allocator, frame.Stats.Allocation, 0, VK_WHOLE_SIZE);
+		memset(frame.StatsRead.Mapped, 0, 64);
+		vmaFlushAllocation(Allocator, frame.StatsRead.Allocation, 0, VK_WHOLE_SIZE);
 	}
 	const VkDescriptorBufferInfo stats_info = { frame.Stats.Buffer, 0, VK_WHOLE_SIZE };
 	const VkDescriptorBufferInfo light_info = { frame.Lights.Buffer, 0, VK_WHOLE_SIZE };
@@ -1949,13 +1990,22 @@ void Device::Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vec
 	for (uint32_t i = 0; i < RT_TEXTURES; ++i) {
 		image_infos[i] = { RtTextureSampler, i < textures.size() ? textures[i] : DummyTexture.View, VK_IMAGE_LAYOUT_GENERAL };
 	}
-	VkWriteDescriptorSet writes[5] = {};
+	const VkDescriptorBufferInfo tiles_info = { RtTiles.Buffer, 0, VK_WHOLE_SIZE };
+	const VkDescriptorImageInfo surface_info = { PointClamp, RtSurface.View, VK_IMAGE_LAYOUT_GENERAL };
+	VkWriteDescriptorSet writes[8] = {};
+	writes[5] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tiles_info, nullptr };
+	writes[6] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 6, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &surface_info, nullptr, nullptr };
+	writes[7] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 7, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &surface_info, nullptr, nullptr };
 	writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffer_info, nullptr };
 	writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 1, 0, RT_TEXTURES, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, image_infos.data(), nullptr, nullptr };
 	writes[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &light_info, nullptr };
 	writes[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &grid_info, nullptr };
 	writes[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.MaterialSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &stats_info, nullptr };
-	vkUpdateDescriptorSets(Dev, frame.Stats.Buffer != VK_NULL_HANDLE ? 5 : 4, writes, 0, nullptr);
+	const bool stats = frame.Stats.Buffer != VK_NULL_HANDLE;
+	if (!stats) {
+		writes[4] = writes[7];
+	}
+	vkUpdateDescriptorSets(Dev, stats ? 8 : 7, writes, 0, nullptr);
 }
 
 /*
@@ -2023,8 +2073,9 @@ bool Device::Rt_Constants(RtPassConstants &constants)
 
 /*
 ** One compute pass at render resolution: depth (0), TLAS (1), output storage image (2), inputs (3, 4).
+** tiles >= 0: only the tiles of that list (its pipeline has TILE_LIST set).
 */
-void Device::Rt_Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, const void *constants, GpuImage &output, GpuImage &input_a, GpuImage &input_b, GpuImage *extra)
+void Device::Rt_Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, const void *constants, GpuImage &output, GpuImage &input_a, GpuImage &input_b, GpuImage *extra, int tiles)
 {
 	RtFrameData &frame = RtFrames[FrameIndex];
 	const VkDescriptorImageInfo depth_info = { PointClamp, SceneDepth.View, VK_IMAGE_LAYOUT_GENERAL };
@@ -2050,7 +2101,11 @@ void Device::Rt_Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, const void *c
 	vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, RtLayout, 0, 8, writes);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, RtLayout, 1, 1, &frame.MaterialSet, 0, nullptr);
 	vkCmdPushConstants(cmd, RtLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RtPassConstants), constants);
-	vkCmdDispatch(cmd, (SceneColor.Width + 7) / 8, (SceneColor.Height + 7) / 8, 1);
+	if (tiles >= 0) {
+		vkCmdDispatchIndirect(cmd, RtTiles.Buffer, VkDeviceSize(tiles) * 16);
+	} else {
+		vkCmdDispatch(cmd, (SceneColor.Width + 7) / 8, (SceneColor.Height + 7) / 8, 1);
+	}
 	Barrier_All(cmd);
 	BoundPipeline = VK_NULL_HANDLE;
 }
@@ -2093,16 +2148,22 @@ void Device::Rt_Lighting_Passes(VkCommandBuffer cmd)
 	// Local light reservoirs: last frame's in (binding 4), this frame's out (binding 5).
 	const unsigned previous = RtReservoirIndex;
 	RtReservoirIndex ^= 1;
-	Rt_Dispatch(cmd, RtLightingPipeline, &constants, RtMask[0], SceneColor, RtReservoir[previous], &RtReservoir[RtReservoirIndex]);
+	Rt_Dispatch(cmd, RtLightingPipeline, &constants, RtMask[0], SceneColor, RtReservoir[previous], &RtReservoir[RtReservoirIndex], RT_TILES_LIGHT);
+	Rt_Mark(cmd, "shadows rays", true);
 	RtReservoirValid = true;
 	int current = 0;
 	if (RtShadowDebug == 0) {
 		for (int pass = 0; pass < RtDenoisePasses; ++pass) {
 			RtPassConstants denoise = constants;
 			denoise.eye[3] = float(1 << pass);
-			Rt_Dispatch(cmd, RtDenoisePipeline, &denoise, RtMask[current ^ 1], RtMask[current], RtMask[current]);
+			Rt_Dispatch(cmd, RtDenoisePipeline, &denoise, RtMask[current ^ 1], RtMask[current], RtMask[current], nullptr, RT_TILES_LIGHT);
 			current ^= 1;
 		}
+	}
+	Rt_Mark(cmd, "shadows filter", true);
+	if (Rt_In_Place() && RtShadowDebug == 0) {
+		Rt_Dispatch(cmd, RtCompositeInPlace, &constants, SceneColor, SceneColor, RtMask[current], nullptr, RT_TILES_LIGHT);
+		return;
 	}
 	Rt_Dispatch(cmd, RtCompositePipeline, &constants, RtOutput, SceneColor, RtMask[current]);
 	Copy_Image(cmd, RtOutput, SceneColor);
@@ -2127,9 +2188,7 @@ void Device::Rt_Reflection_Pass(VkCommandBuffer cmd)
 	constants.params[1] = WaterOn && RtReflectDebug == 0 ? -1.0f : float(RtReflectDebug);	// -1: water done by the water pass
 	memcpy(&constants.params[2], &RtFogColor, 4);		// raw D3DCOLOR bits
 	constants.params[3] = RtFogValid ? 1.0f : 0.0f;
-	Rt_Dispatch(cmd, RtReflectPipeline, &constants, RtOutput, SceneColor, SceneColor);
-	Copy_Image(cmd, RtOutput, SceneColor);
-	Barrier_All(cmd);
+	Rt_Dispatch_And_Copy(cmd, RtReflectPipeline, RtReflectTilesPipeline, RtCopyReflectTiles, constants, RT_TILES_REFLECT, RtReflectDebug != 0);
 }
 
 /*
@@ -2156,13 +2215,19 @@ void Device::Rt_Gi_Passes(VkCommandBuffer cmd)
 	constants.params[0] = RtGiStrength;
 	constants.params[1] = float(RtGiDebug);
 	memcpy(&constants.params[2], &RtGlobalAmbient, 4);		// raw D3DCOLOR bits: radiance of rays that miss (sky)
-	Rt_Dispatch(cmd, RtGiPipeline, &constants, RtGi[0], SceneColor, SceneColor, &RtGiTexture);
+	Rt_Dispatch(cmd, RtGiPipeline, &constants, RtGi[0], SceneColor, SceneColor, &RtGiTexture, RT_TILES_GI);
+	Rt_Mark(cmd, "indirect rays", true);
 	int current = 0;
 	for (int pass = 0; pass < RtDenoisePasses; ++pass) {
 		RtPassConstants denoise = constants;
 		denoise.eye[3] = float(1 << pass);
-		Rt_Dispatch(cmd, RtGiDenoisePipeline, &denoise, RtGi[current ^ 1], RtGi[current], RtGi[current]);
+		Rt_Dispatch(cmd, RtGiTilesPipeline, &denoise, RtGi[current ^ 1], RtGi[current], RtGi[current], nullptr, RT_TILES_GI);
 		current ^= 1;
+	}
+	Rt_Mark(cmd, "indirect filter", true);
+	if (Rt_In_Place() && RtGiDebug == 0) {
+		Rt_Dispatch(cmd, RtGiApplyInPlace, &constants, SceneColor, SceneColor, RtGi[current], &RtGiTexture, RT_TILES_GI);
+		return;
 	}
 	Rt_Dispatch(cmd, RtGiApplyPipeline, &constants, RtOutput, SceneColor, RtGi[current], &RtGiTexture);
 	Copy_Image(cmd, RtOutput, SceneColor);
@@ -2195,7 +2260,13 @@ void Device::Rt_Relight_Passes(VkCommandBuffer cmd)
 	memcpy(&constants.params[2], &RtGlobalAmbient, 4);		// raw D3DCOLOR bits: radiance of rays that miss (sky)
 	constants.params[3] = RtRelightExposure;
 	GpuImage &relief = Rocks != nullptr && Object_Motion_Attached() ? ObjectMotion : DummyTexture;		// normals of rock (vk_rocks.cpp)
+	const RtFrameData &frame = RtFrames[FrameIndex];
+	const bool stats = frame.Stats.Buffer != VK_NULL_HANDLE && frame.StatsRead.Buffer != VK_NULL_HANDLE;
+	if (stats) {
+		vkCmdFillBuffer(cmd, frame.Stats.Buffer, 0, VK_WHOLE_SIZE, 0);		// (the barrier after the rays covers it)
+	}
 	Rt_Dispatch(cmd, RtRelightPipeline, &constants, RtRelight[0], SceneColor, relief, &RtRelightBaked);
+	Rt_Mark(cmd, "relight rays", true);
 	int current = 0;
 	for (int pass = 0; pass < (RtRelightStrength > 0.0f ? RtDenoisePasses : 0); ++pass) {
 		RtPassConstants denoise = constants;
@@ -2203,9 +2274,22 @@ void Device::Rt_Relight_Passes(VkCommandBuffer cmd)
 		Rt_Dispatch(cmd, RtGiDenoisePipeline, &denoise, RtRelight[current ^ 1], RtRelight[current], RtRelight[current]);
 		current ^= 1;
 	}
-	Rt_Dispatch(cmd, RtRelightApplyPipeline, &constants, RtOutput, SceneColor, RtRelight[current], &RtRelightBaked);
-	Copy_Image(cmd, RtOutput, SceneColor);
-	Barrier_All(cmd);
+	Rt_Mark(cmd, "relight filter", true);
+	if (Rt_In_Place() && RtRelightDebug == 0) {
+		Rt_Dispatch(cmd, RtRelightApplyInPlace, &constants, SceneColor, SceneColor, RtRelight[current], &RtRelightBaked);
+	} else {
+		Rt_Dispatch(cmd, RtRelightApplyPipeline, &constants, RtOutput, SceneColor, RtRelight[current], &RtRelightBaked);
+		Copy_Image(cmd, RtOutput, SceneColor);
+		Barrier_All(cmd);
+	}
+	if (stats) {
+		const VkBufferCopy copy = { 0, 0, 64 };
+		vkCmdCopyBuffer(cmd, frame.Stats.Buffer, frame.StatsRead.Buffer, 1, &copy);
+		VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+		barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+	}
 }
 
 } // namespace vkrhi

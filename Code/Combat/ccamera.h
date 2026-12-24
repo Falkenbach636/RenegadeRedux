@@ -70,6 +70,7 @@ public:
 	// zoom profiles scale along.
 	static	void	Set_Field_Of_View( float degrees )	{ FieldOfViewDegrees = degrees; }
 	static	float	Get_Field_Of_View( void )				{ return FieldOfViewDegrees; }
+	static	float	Get_Field_Of_View_Scale( void );		// how much more than the original view shows across: 1 = as much
 	void			Apply_Field_Of_View( float profile_fov );
 	static	void	Shutdown( void );
 

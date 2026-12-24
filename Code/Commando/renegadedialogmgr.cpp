@@ -74,6 +74,7 @@
 #include "wwmemlog.h"
 #include "ConsoleMode.h"
 #include "specialbuilds.h"
+#include "menutour.h"
 #include <algorithm>
 
 
@@ -140,6 +141,11 @@ class RenegadeUIInputClass : public WWUIInputClass
 	Get_Mouse_Pos (void) const override
 	{
 		DirectInput::Get_Cursor_Pos (&MousePos);
+		bool left = false;
+		float x = 0.0F, y = 0.0F;
+		if (MenuTour::Get_Mouse (x, y, left)) {		// a test's mouse instead of the real one
+			MousePos.Set (x, y, 0.0F);
+		}
 		return MousePos;
 	}
 
@@ -158,7 +164,11 @@ class RenegadeUIInputClass : public WWUIInputClass
 		switch (vk_mouse_button_id)
 		{
 			case VK_LBUTTON:
-				retval = Input::Is_Button_Down (DirectInput::BUTTON_MOUSE_LEFT);
+			{
+				bool left = false;
+				float x = 0.0F, y = 0.0F;
+				retval = MenuTour::Get_Mouse (x, y, left) ? left : Input::Is_Button_Down (DirectInput::BUTTON_MOUSE_LEFT);
+			}
 				break;
 
 			case VK_MBUTTON:

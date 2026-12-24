@@ -56,6 +56,7 @@
 #include "simpledefinitionfactory.h"
 #include "wwhack.h"
 #include "surfaceeffects.h"
+#include "traces.h"
 #include "weaponmanager.h"
 #include "weaponbag.h"
 #include "physcoltest.h"
@@ -2260,6 +2261,9 @@ SyncLegs = true;
 
 			bool allow_emitters = !Is_Stealthed();
 			SurfaceEffectsManager::Apply_Effect( ground_type, my_type, tm, nullptr, this, true, allow_emitters);
+			if ( allow_emitters && !Is_On_Ladder() ) {
+				Traces::Footstep( this, leg_mode );
+			}
 			LastLegMode = leg_mode;
 		}
 

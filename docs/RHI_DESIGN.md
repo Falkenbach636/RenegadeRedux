@@ -367,7 +367,13 @@ consumes them, both as the vendor-neutral fallback and to validate the inputs.
   - Every opaque, depth-writing, transformed triangle-list draw (the draws that define the depth buffer)
     becomes a TLAS instance. Its BLAS holds exactly the vertices and indices that draw used, and the
     instance carries the draw's world transform.
-  - BLASes are keyed by (vertex buffer, version, index buffer, version, draw range) and built once.
+  - BLASes of static draws are keyed by a hash of their vertices and indices (`Geometry_Key`, `vk_geometry.cpp`) and built once.
+    Until 2026-12-24 the key was (vertex buffer, version, index buffer, version, draw range): the mesh renderer packs many meshes
+    into shared buffers and locks them again whenever one joins, so every other mesh in the buffer became new geometry, was built
+    again and stayed for 600 frames next to its older copies. M01's intro had 462 instances of 95 different ones, up to 18 at the
+    same place, and every ray went through all of them (all passes together 14.8 ms instead of 2.6 ms at 2293x960 on an RTX 5080).
+    Trees had the same fault (`Tree_Draw`). `OPENW3D_RT_DUMP_FRAME=n` lists the instances of a frame with their boxes.
+    Environment-map passes are still matched to their surface by buffer and range (`ReflectKey`).
     Static level geometry draws the same ranges every frame, so after loading nothing is rebuilt.
     Entries unused for 600 frames are freed.
   - The TLAS is rebuilt every frame from that frame's instances (deduplicated, since multi-pass
@@ -403,8 +409,8 @@ consumes them, both as the vendor-neutral fallback and to validate the inputs.
   before the upscaler):
   - The sun comes from `PhysicsSceneClass::Get_Sun_Light_Vector` (the direction the light travels;
     the shader gets its negation) via `SetSunLight`, once per frame, next to the world camera.
-  - Per pixel: the world position from depth, the normal from depth neighbours, then a primary ray
-    finds the surface and its lighting class. Pixels the primary ray does not find (the first-person
+  - Per pixel: the world position from depth, the normal from depth neighbours, then the shared surface
+    lookup (below) gives the surface and its lighting class. Pixels it does not find (the first-person
     weapon, drawn with its own projection; alpha-tested surfaces) are left alone.
   - **Prelit surfaces:** their baked lighting already has the static shadows. Mode 2 (everything
     casts on everything) showed this: interiors went dark. So they get only shadows of dynamic
@@ -488,6 +494,18 @@ consumes them, both as the vendor-neutral fallback and to validate the inputs.
     image does not flicker.
   - Fixed settings (sample counts, sun angle) are specialization constants of the lighting pipeline;
     the per-frame values fit the 128-byte push-constant minimum.
+- **What each pixel shows** (`rt_surface.comp`, `vk_surface.cpp`): one ray from the eye per pixel, before the other passes, writes
+  instance, triangle, barycentrics and distance to `RtSurface` (RGBA32UI, render resolution; `rt_surface(p)` in `rt_common.glsl`). All
+  passes read it instead of each tracing that ray. `RtMaterial` carries the instance's transform for the normals. A pixel is "not found"
+  where nothing in the scene matches its depth (2% + 5 cm); grass pixels name the ground below them.
+  - The same pass lists the 8 x 8 tiles with work for the shadow / AO mask (surfaces that are not relit, leaves), indirect light (people,
+    vehicles, the held weapon), reflections and water (`RtTiles`, `rt_tiles.glsl`: indirect dispatch arguments, tile positions). Those
+    passes, their filters and what applies them run for their tiles only (`TILE_LIST`, specialization constant 10). The mask, reservoir and
+    indirect light images are cleared to "nothing here" first (0.02 ms), as the filters look beyond their tiles.
+  - With HDR the world image has storage usage (`SceneStorage`): passes that change a pixel by itself (relighting, mask, indirect light, lights,
+    cloud shadows without rain) write it in place (`IN_PLACE`, constant 11); reflections and water write `RtOutput` and `rt_copy_tiles.comp`
+    copies their tiles back. Without HDR, and in the debug views, they fill `RtOutput` and copy the whole image as before.
+  - Set 1 holds the tiles (binding 5) and the surface image (6 to read, 7 to write).
 - **Alpha test in ray queries** (`rt_common.glsl`): alpha-tested BLASes are built without
   `GEOMETRY_OPAQUE` and keep their uint32 indices and float2 UVs in a buffer. Each frame, the alpha-tested
   instances get a material table (set 1, binding 0: buffer addresses, texture slot, `ALPHAFUNC`,
@@ -531,7 +549,7 @@ consumes them, both as the vendor-neutral fallback and to validate the inputs.
       The stock maps have no such pass: the one environment-mapped draw (C&C_Under) is an additive
       overlay with no opaque pass on its geometry, so it stays rasterised. The matching is there for
       multi-pass materials (mods).
-  - `rt_reflect.comp` (after the lighting passes, before the upscaler) traces a primary ray per pixel,
+  - `rt_reflect.comp` (after the lighting passes, before the upscaler) looks up the surface of each pixel in tiles with reflective ones,
     and on a reflective surface one mirror ray off the triangle's normal (water adds a light travelling
     ripple that fades with distance). The hit is shaded from the frame where it is visible on screen and
     its depth agrees (exact lighting and effects), else from its material (stage 0 texture at a
@@ -595,16 +613,17 @@ consumes them, both as the vendor-neutral fallback and to validate the inputs.
   - `rt_relight.comp` recomputes that light per pixel: the sun (`SetSunColor`, the scene sun's diffuse,
     from `Combat`) with one ray to the sun disc; one of the cell's level lights picked in proportion to
     what it sends, one shadow ray, weighted by 1 / its probability (stops 0.3 m short of the lamp); and
-    `OPENW3D_RT_RELIGHT_SAMPLES` (4) cosine bounce rays (hit = screen colour where visible, else
+    `OPENW3D_RT_RELIGHT_SAMPLES` (4; 2 with a temporal upscaler) cosine bounce rays (hit = screen colour where visible, else
     texture × vertex colour or texture × (ambient + sun); miss = the global ambient). The GI denoiser
     filters it.
   - `rt_relight_apply.comp` scales the pixel by luminance(new × exposure) / luminance(baked), limited to
     0..4. Luminance only, so the bake's tints (green interiors) stay. The exposure is the screen's
-    log-average baked / new light, summed with atomics (every 4th pixel) into a per-frame-slot buffer
-    (set 1, binding 4), read back when the slot comes round and smoothed: the level keeps its overall
+    log-average baked / new light, summed with atomics (every 4th pixel) into a per-frame-slot buffer in GPU memory
+    (set 1, binding 4; atomics on system memory cost 5 to 8 ms), copied and read back when the slot comes round and smoothed: the level keeps its overall
     brightness, and the ray traced light redistributes it (contact shadows under terminals, light pools
     under lamps, sun shadows from every caster).
   - With relighting on, `rt_lighting.comp` leaves relit pixels alone (the shadows are part of the new light).
+  - The cell's lights are gone through once per pixel (`cell_lights`): the pick, and the unshadowed light with the smooth and the bumped normal.
   - **Generated material maps** (`OPENW3D_RT_RELIGHT_BUMP`, default 8, 0 off): the texture's luminance as
     a height map. Central differences at the pixel's mip level, tangents from the triangle's UVs, give a
     bumped normal; the factor (unshadowed direct light with the bumped normal over the smooth one, ambient
@@ -692,6 +711,14 @@ when the device is created, so a change applies after a restart.
     explosion names. `Explosion_Barrel_Toxic` at 30 frames leaves a green cloud. The particles are random
     per run, so comparisons are visual. With soft particles the hard line where the cloud cuts into the
     floor and wall is gone. `OPENW3D_PARTICLE_LOG=1` logs blended-draw counts by state.
+- **Cost of the passes**: `OPENW3D_RT_PROFILE=1` logs the GPU time of each ray traced pass every 60 frames
+  (`vk_profile.cpp`, "RT profile" in `_vulkan.log`); `=2` also the steps of the larger ones (rays, filter). To compare two builds,
+  use captures (`OPENW3D_CAPTURE_SEQUENCE`, or views with a long preroll): the n-th line is then the same scene in both.
+  Everything on, 3440x1440 with DLSS at 67 %, RTX 5080 (lowest of two alternating runs, 2026-12-24, before and after the shared surface, tiles and geometry keys above): M01 intro 14.8 -> 1.9 ms,
+  C&C_Field 2.9 -> 1.8 ms, C&C_Under 3.1 -> 2.1 ms.
+- **Fog quality** (`VolumetricFogQuality` 1 low, 2 medium (default), 3 high; `OPENW3D_VOLUMETRIC_QUALITY`): shadow rays are
+  nearly all of the cost, so the march's samples share them (`OPENW3D_VOLUMETRIC_RAYS`): 2, 3 or 12 stretches with one ray to
+  the sun and one to a lamp each, from a sample picked in proportion to what it scatters.
 - **Volumetric fog** (`rt_volumetric.comp`, `vk_volumetric.cpp`; after reflections, at render resolution):
   - **March:** up to 16 jittered steps (spaced quadratically) to the surface, or the march distance for
     sky. Each step: one sun shadow ray (light shafts), and one light from the grid picked in proportion
@@ -721,7 +748,7 @@ ones within tolerance.
 | HDR and bloom | `Hdr` | `--hdr` | `OPENW3D_HDR`, `OPENW3D_BLOOM` (2), `_THRESHOLD` (0.8), `OPENW3D_HDR_SHOULDER` (0.9), `_EXPOSURE` |
 | Lit decals | `LitDecals` | `--lit-decals` | (both renderers) |
 | Field of view | `FieldOfView` (0) | `--fov DEG` | (both renderers) |
-| HUD scale | `HudScale` (100) | `--hud-scale PCT\|auto` | (both renderers) |
+| HUD scale | `HudScale` (0 = automatic) | `--hud-scale PCT\|auto` | (both renderers) |
 | Frame limit | `MaxFps` (0) | `--max-fps FPS` | (both renderers) |
 
 - **Configuration screen:** the Video tab no longer fit at 720p (the checkboxes added earlier were below
@@ -938,6 +965,27 @@ ones within tolerance.
   from the Movies menu, whose local-file check was inverted. Test hook: `OPENW3D_PLAY_MOVIE=<name>`
   plays that movie at startup, then goes to the main menu.
 
+## Wide screens, language and options (2026-12-24)
+
+- Menus are laid out in a centred 4:3 area (`StyleMgrClass::Get_Menu_Rect`): controls, texts, art and mouse
+  share it. The backdrop's sides are the same art, mirrored at the edge and darker
+  (`MenuBackDropClass::Render_Sides`).
+- HUD: `Render2DClass::Get_HUD_Rect` is the whole screen up to 16:9 and its middle 16:9 on wider ones. Reticle,
+  scope and damage arcs keep their shape. `HudScale` 0 (default) follows the screen height, 100% up to 720 rows.
+- `FieldOfView` 0 (Auto) keeps the original vertical angle on every screen wider than 4:3 and shows more at the sides; 1
+  ("Original") is the 4:3 picture stretched to the screen, as the 2002 game did. `OPENW3D_WIDE_FOV=0` forces that for the
+  regression pictures.
+- Movies keep their shape; mission movies with black bars in the file fill up to 16:9.
+- Language (`Commando/language.cpp`): `--language` / `OPENW3D_LANGUAGE`, `[Options] Language=en|de|fr`, the language
+  named in strings.tdb, the installed one, English. Only languages with at least 95% of the shown texts are offered;
+  a missing or unusable translation shows the English text (`TDBObjClass::Has_Usable_Translation`). Texts OpenW3D
+  added are translated in `wwtranslatedb/localtext.cpp`.
+- Options marked `*` need a restart; leaving the options says so if one was changed (`Commando/optionnotes.cpp`).
+  A new resolution or display mode returns to the old one after 15 seconds without an answer.
+- `VolumetricFogQuality` 1-3 reaches the device with `Rhi_Set_Volumetric_Fog_Quality`.
+- Test hook: `OPENW3D_CAPTURE_TOUR` (`Commando/menutour.cpp`) opens menus, clicks, changes resolution, HUD scale
+  and language, and takes a picture after each step.
+
 ## Volumetric smoke (2026-12-09)
 
 Smoke and dust drawn as a lit, ray-marched medium instead of flat sprites (Vulkan with ray tracing;
@@ -1095,6 +1143,18 @@ the other passes); `OPENW3D_FIRE=0` turns all of it off, `OPENW3D_FIRE_SHIMMER` 
   (bent cards, turned and smaller copies inside the old outline; on tall bushes only above a soldier's head). The tree's sway is a shear matrix shared
   by leaves, trunk (`TreeSway`) and the ray traced scene; branch and leaf movement is in the vertex shader only. Leaf pixels store
   minus the sun's share of their light in `GrassHeight` (`rt_leaf`); `rt_lighting.comp` takes it away where the sun is blocked. Visual only.
+- **Traces** (2026-12-24, with the `Bump maps` option; `OPENW3D_TRACES=0` off; `Combat/traces.cpp`, `vk_traces.cpp`,
+  `vk_tracetextures.cpp`, `trace.vert/.frag`): tyre and tank tracks on soft ground (sand, dirt, mud, grass, snow; faint on flat "rock"
+  gravel and "ice"; on hard ground only rubber when a wheel slides), footprints of soldiers on soft ground, scorch marks of explosions
+  (with embers for 16 s), bullet holes by material (stone, metal, wood, soil; glass, tiberium, doors and lifts keep the old decals).
+  `RhiDevice::AddTrace` takes a piece between two cross-sections (a track's last piece grows with the wheel); after the opaque world
+  and the grass, `trace.vert` draws a thin box per mark and `trace.frag` finds the surface in it from the depth buffer and multiplies
+  the picture (2 x source x destination) before the relighting, so marks take the light, shadow and fog of what is under them and
+  cross mesh borders. Not on things that move: draws of dynamic objects that have moved (and skins) write 0.75 into the object
+  motion's alpha (`vs_flags.w`). Pictures made at start (4 x 4 tiles of 256: normal, colour factor, cover). Rings of 1024 track
+  pieces, 256 footprints, 64 scorch marks, 384 holes: the oldest fades and makes room. Grass is pressed flat under tracks
+  (`grass.vert` binding 2: 512 x 512 texels of 0.5 m repeating every 256 m; rises again over two minutes). Test hook
+  `OPENW3D_TRACE_TEST` (see `traces.cpp`). Visual only: nothing saved or sent.
 - **Tiberium** (2026-12-16, with the `Grass` option; `vk_grass.cpp` `Tib_*`, `tiberium.vert/.frag`, `tibmist.vert/.frag`,
   `crystal.glsl`, `cracks.glsl`, `ffp.frag` `Cracked_Soil` / `Crystal_Mesh`): ground whose texture is `l03_tibgrnd` becomes dry,
   cracked soil made of the picture around the field (`Tib_Find_Soils`: the layer under its blended rim or the level ground beside its

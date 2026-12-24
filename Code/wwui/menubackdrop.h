@@ -76,6 +76,7 @@ public:
 	//	Display methods
 	//
 	void					Render (void);
+	void					Update_View_Plane (void);	// OpenW3D: follows the shape of the screen
 
 	//
 	//	Configuration
@@ -99,6 +100,8 @@ protected:
 	//	Protected methods
 	////////////////////////////////////////////////////////////////
 	void					Play_Animation (void);
+	bool					Render_Sides (void);
+	void					Render_Part (const class RectClass &rect, const class Vector2 &view_min, const class Vector2 &view_max, bool clear);
 
 	////////////////////////////////////////////////////////////////
 	//	Protected member data

@@ -168,6 +168,21 @@ struct RhiWeather
 	int shelter_first[2] = {};
 };
 
+// A mark on the level's surfaces (RhiDevice::AddTrace): a piece of a tyre track, a footprint, a scorch mark, a
+// bullet hole. It lies between two cross-sections, so pieces that share one join without a gap in curves.
+enum class RhiTraceKind : int { TYRE, TRACK, BOOT, SCORCH, SCORCH_2, STONE, STONE_2, STONE_3, METAL, METAL_2, WOOD, WOOD_2, SOIL, SOIL_2, BURN, RUBBER };
+enum class RhiTraceGround : int { NEUTRAL, SAND, DIRT, MUD, GRASS, SNOW };
+struct RhiTrace
+{
+	float Start[3], HalfWidth;				// the middle of both cross-sections
+	float End[3], HalfThickness;			// how far above and below it still marks things
+	float StartSide[3], StartV;				// unit vectors across; the pattern's place along (1 = one repeat)
+	float EndSide[3], EndV;
+	float StartNormal[3], StartStrength;	// 0..1
+	float EndNormal[3], EndStrength;
+	float Kind, Ground, Life, Mirror;		// RhiTraceKind, RhiTraceGround, seconds, 1 = left-right reversed
+};
+
 // One alpha-blended particle for volumetric smoke (RhiDevice::AddVolumeParticles).
 struct RhiVolumeParticle
 {
@@ -317,6 +332,11 @@ public:
 	// The opaque meshes of a scene are drawn, the transparent ones follow (the Vulkan backend draws its
 	// grass here).
 	virtual void OpaqueWorldDone() {}
+	// Marks on the level's surfaces, drawn into the opaque picture before it is lit (the "Bump maps" option):
+	// false = use the old decals. AddTrace returns an id; a later call with it changes that mark (a track that is
+	// still being laid) while it exists.
+	virtual bool HasTraces() const { return false; }
+	virtual int AddTrace(const RhiTrace & /*trace*/, int /*id*/ = -1) { return -1; }
 	// A level is being unloaded: forget what was kept about its geometry.
 	virtual void LevelChanged() {}
 	// Volumetric smoke (RhiEnhancement::VOLUMETRIC_SMOKE): true while the backend takes alpha-blended
@@ -402,6 +422,8 @@ bool Rhi_Get_Ray_Traced_Relight(void);
 enum class RhiEnhancement { BUMP_MAPS, SMOOTH_SILHOUETTES, SOFT_PARTICLES, VOLUMETRIC_FOG, DYNAMIC_LIGHTS, HDR, EMISSIVE_LIGHTS, WATER, MOTION_BLUR, DEPTH_OF_FIELD, VOLUMETRIC_SMOKE, GRASS, COUNT };
 void Rhi_Set_Enhancement(RhiEnhancement which, bool on);
 bool Rhi_Get_Enhancement(RhiEnhancement which);
+void Rhi_Set_Volumetric_Fog_Quality(int quality);		// 1 low, 2 medium, 3 high
+int Rhi_Get_Volumetric_Fog_Quality(void);
 
 // Creates the API entry object (Vulkan, the only backend); nullptr without a usable Vulkan 1.3 device.
 RhiInterface *Rhi_Create_Interface(void);

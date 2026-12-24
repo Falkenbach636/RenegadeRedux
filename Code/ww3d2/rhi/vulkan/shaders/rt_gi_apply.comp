@@ -1,4 +1,8 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS readonly
+#include "rt_tiles.glsl"
 
 // Applies the (denoised) indirect light of rt_gi.comp: colour + texture x (diffuse x L - ambient term)
 // x strength. Debug view 1: the indirect term (grey = no change, brighter / darker = gained / lost)
@@ -22,13 +26,16 @@ layout(push_constant) uniform Constants
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
 		return;
 	}
 	vec4 color = texelFetch(scene_color, p, 0);
 	vec4 gi = texelFetch(indirect, p, 0);
 	bool found = gi.a >= 0.0;
+	if (IN_PLACE != 0 && !found) {
+		return;
+	}
 	vec4 surface = imageLoad(surface_texture, p);
 	vec3 texture_color = surface.rgb;
 	vec3 delta = found ? texture_color * gi.rgb * pc.params.x : vec3(0.0);

@@ -347,8 +347,9 @@ public:
 	void						Shutdown();
 
 	// The model held in first person (weapon, hands), nullptr: none. It casts no ray traced shadow.
-	static void				Set_View_Model(const RenderObjClass *model) { ViewModel = model; }
+	static void				Set_View_Model(const RenderObjClass *model, bool scaled = false) { ViewModel = model; ViewModelScaled = scaled; }
 	static const RenderObjClass *	ViewModel;
+	static bool				ViewModelScaled;		// its transform scales: the normals need normalizing
 
 	void						Flush();
 	void						Clear_Pending_Delete_Lists();

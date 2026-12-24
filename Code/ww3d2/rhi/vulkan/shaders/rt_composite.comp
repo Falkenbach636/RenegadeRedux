@@ -1,4 +1,8 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS readonly
+#include "rt_tiles.glsl"
 
 // Applies the (denoised) RT lighting mask to the world image: colour x (1 - shadow) x AO.
 // With the debug view on, shows the mask's classification colours over the scene's brightness.
@@ -20,7 +24,7 @@ layout(push_constant) uniform Constants
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
 		return;
 	}
@@ -29,6 +33,9 @@ void main()
 	if (pc.params.y > 0.5) {
 		vec3 c = m.a > 0.5 ? m.rgb : vec3(0.0);
 		imageStore(result, p, vec4(c * (0.4 + 0.6 * dot(color.rgb, vec3(0.33))), 1.0));
+		return;
+	}
+	if (IN_PLACE != 0 && m.a <= 0.5) {
 		return;
 	}
 	if (m.a > 0.5) {

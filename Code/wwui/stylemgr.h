@@ -145,6 +145,12 @@ public:
 	static float			Get_Y_Scale (void)	{ return ScaleY; }
 
 	//
+	//	The centred 4:3 part of the screen (in pixels) that the dialogs are laid out in (OpenW3D).
+	//	They were made for 4:3; on other shapes they keep their proportions and the backdrop fills the rest.
+	//
+	static RectClass		Get_Menu_Rect (void);
+
+	//
 	//	Color methods
 	//
 	static uint32			Get_Text_Color (void)						{ return TextColor; }

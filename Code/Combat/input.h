@@ -285,6 +285,7 @@ public:
 	static	bool	Is_Console_Enabled( void )	{ return ConsoleMode; }
 	// Render captures: ignore the user's keyboard/mouse so a stray mouse move or wheel can't change the scene.
 	static	void	Set_Ignore_User_Input( bool ignore )	{ IgnoreUserInput = ignore; }
+	static	void	Set_Test_Value( InputFunction function, float value )	{ TestValue[ function ] = value; }	// used while the user's input is ignored
 	static	void	Flush_Queue()		{ QueueHead = QueueTail = QueueSize = 0; }
 
 	// Get States
@@ -365,6 +366,7 @@ private:
 	static	bool	DamageIndicatorsEnabled;
 
 	static	float	FunctionValue[ INPUT_FUNCTION_COUNT ];
+	static	float	TestValue[ INPUT_FUNCTION_COUNT ];
 	static	float	FunctionClamp[ INPUT_FUNCTION_COUNT ];
 
 	static	int	FunctionPrimaryKeys[ INPUT_FUNCTION_COUNT ];

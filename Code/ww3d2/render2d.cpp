@@ -53,6 +53,7 @@
 
 RectClass							Render2DClass::ScreenResolution( 0,0,0,0 );
 RectClass							Render2DClass::ScaledResolution( 0,0,0,0 );
+float								Render2DClass::UITextScale = 1.0f;
 float								Render2DClass::UIScale = 1.0f;
 bool								Render2DClass::UIScaleActive = false;
 
@@ -92,12 +93,14 @@ void	Render2DClass::Set_UI_Scale( float scale )
 void	Render2DClass::Set_Screen_Resolution( const RectClass & screen )
 {
 	ScreenResolution = screen;
+	// Automatic: the HUD's pixel sizes look right at about 720 lines; quarter steps.
+	const float automatic = WWMath::Max( 1.0f, WWMath::Floor( screen.Height() / 720.0f * 4.0f + 0.5f ) / 4.0f );
 	if ( UIScaleRequest <= 0.0f ) {
-		// Automatic: the HUD's pixel sizes look right at about 720 lines; quarter steps.
-		UIScale = WWMath::Max( 1.0f, WWMath::Floor( screen.Height() / 720.0f * 4.0f + 0.5f ) / 4.0f );
+		UIScale = automatic;
 	} else {
 		UIScale = WWMath::Clamp( UIScaleRequest, 0.5f, 4.0f );
 	}
+	UITextScale = WWMath::Max( 1.0f, UIScale / automatic ) / UIScale;
 	ScaledResolution = RectClass( screen.Left, screen.Top, screen.Left + screen.Width() / UIScale, screen.Top + screen.Height() / UIScale );
 #if 0
 	// Fool into pixel doubling  - Byon..
@@ -181,6 +184,23 @@ void Render2DClass::Enable_Texturing(bool b)
 	else {
 		Shader.Set_Texturing( ShaderClass::TEXTURING_DISABLE );
 	}
+}
+
+RectClass	Render2DClass::Get_HUD_Rect( void )
+{
+	const RectClass & screen = Get_Screen_Resolution();
+	const float width = WWMath::Trunc( screen.Height() * 16.0f / 9.0f );
+	if ( screen.Width() <= width + 2.0f ) {		// 1366x768 and the like count as 16:9
+		return screen;
+	}
+	const float left = WWMath::Trunc( screen.Left + (screen.Width() - width) * 0.5f );
+	return RectClass( left, screen.Top, left + width, screen.Bottom );
+}
+
+float	Render2DClass::Get_Aspect_Width( void )
+{
+	const RectClass & screen = Get_Screen_Resolution();
+	return screen.Width() > 0.0f ? screen.Height() * 4.0f / (screen.Width() * 3.0f) : 1.0f;
 }
 
 void	Render2DClass::Set_Coordinate_Range( const RectClass & range )

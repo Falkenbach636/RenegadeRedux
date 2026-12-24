@@ -1,4 +1,8 @@
 ﻿#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS readonly
+#include "rt_tiles.glsl"
 
 // Applies the (denoised) light of rt_relight.comp to prelit pixels: colour x mix(1, ratio, strength), with
 // ratio = luminance(new x exposure) / luminance(baked), limited to 0..4 (a small floor under dark bakes).
@@ -38,6 +42,9 @@ void main()
 	vec4 color = texelFetch(scene_color, p, 0);
 	vec4 light = texelFetch(relit, p, 0);
 	bool found = light.a >= 0.0;
+	if (IN_PLACE != 0 && !found) {
+		return;
+	}
 	vec4 baked_detail = imageLoad(baked_light, p);
 	vec3 baked = baked_detail.rgb;
 	float detail = found ? baked_detail.a : 1.0;	// surface detail from the texture (rt_relight.comp)

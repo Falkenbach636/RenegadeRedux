@@ -19,6 +19,7 @@
 #include <algorithm>
 #include "dlgconfigvideotab.h"
 #include "rendercapture.h"
+#include "nettest.h"
 
 #include "ccamera.h"
 #include "combat.h"
@@ -54,12 +55,14 @@
 #include "movephys.h"
 #include "encyclopediamgr.h"
 #include "dlgevaencyclopedia.h"
+#include "menutour.h"
 #include "mapper.h"
 #include "hanim.h"
 #include "bullet.h"
 #include "staticanimphys.h"
 #include "weaponmanager.h"
 #include "transientlights.h"
+#include "traces.h"
 #include "definitionmgr.h"
 #include "combatchunkid.h"
 #include <cctype>
@@ -885,8 +888,19 @@ static void Test_Resolution_Change(bool in_level)
 	}
 }
 
+// OPENW3D_CAPTURE_LOADING=N: a picture of the Nth frame of the loading screen (loading.tga).
+void RenderCaptureClass::Loading_Frame(void)
+{
+	static int frames = 0;
+	static const int wanted = getenv("OPENW3D_CAPTURE_LOADING") ? atoi(getenv("OPENW3D_CAPTURE_LOADING")) : 0;
+	if (Enabled && wanted > 0 && ++frames == wanted) {
+		DX8Wrapper::Request_Frame_Capture((std::filesystem::path(OutDir) / "loading.tga").string().c_str());
+	}
+}
+
 void RenderCaptureClass::Think(void)
 {
+	NetTest::Think();
 	if (!Enabled || State == CaptureState::DONE) {
 		return;
 	}
@@ -913,6 +927,19 @@ void RenderCaptureClass::Think(void)
 	switch (State) {
 		case CaptureState::WAIT_MENU:
 		{
+			// OPENW3D_CAPTURE_MOVIE=frames: a picture (movie.tga) of the movie OPENW3D_PLAY_MOVIE starts with, then stop it.
+			if (const char *movie_at = getenv("OPENW3D_CAPTURE_MOVIE")) {
+				static bool taken = false;
+				GameModeClass *movie = GameModeManager::Find("Movie");
+				if (movie != nullptr && movie->Is_Active() && !DX8Wrapper::Is_Frame_Capture_Pending()) {
+					if (taken) {
+						static_cast<MovieGameModeClass *>(movie)->Movie_Done();
+					} else if (StateFrames > atoi(movie_at)) {
+						DX8Wrapper::Request_Frame_Capture((std::filesystem::path(OutDir) / "movie.tga").string().c_str());
+						taken = true;
+					}
+				}
+			}
 			MainMenuDialogClass *menu = MainMenuDialogClass::Get_Current();
 			const int menu_frames = MenuShot ? 200 : MENU_WAIT_FRAMES;
 			const int options_at = getenv("OPENW3D_TEST_RESOLUTION") ? 100 : 60;	// after a test resolution change the menus are rebuilt and replay their transition
@@ -923,6 +950,12 @@ void RenderCaptureClass::Think(void)
 			if (menu != nullptr && StateFrames == (test_at_options ? options_at + 20 : 30)) {
 				Test_Resolution_Change(false);
 			}
+			if (MenuTour::Is_Wanted(false)) {		// OPENW3D_CAPTURE_TOUR: pictures of the menus, then finish
+				if (StateFrames > options_at && MenuTour::Think(OutDir)) {
+					Finish();
+				}
+				break;
+			}
 			if (menu != nullptr && MenuShot && StateFrames == options_at + 60) {
 				DX8Wrapper::Request_Frame_Capture((std::filesystem::path(OutDir) / "menu.tga").string().c_str());
 			}
@@ -930,7 +963,10 @@ void RenderCaptureClass::Think(void)
 				// Freeze game time while the level loads on its worker thread, so the number
 				// of loading frames (which varies run to run) doesn't change the captured time.
 				TimeManager::Set_Fixed_Frame_Ticks(0);
-				if (const char *save = getenv("OPENW3D_CAPTURE_SAVE")) {
+				if (NetTest::Wanted()) {
+					TimeManager::Set_Fixed_Frame_Ticks(-1);		// real time, as the server's
+					NetTest::Start(MapName.c_str());
+				} else if (const char *save = getenv("OPENW3D_CAPTURE_SAVE")) {
 					// A single-player savegame (file name in Data/save), as the Load Game menu loads it.
 					StringClass save_name(save, true);
 					StringClass map_name(0, true);
@@ -965,18 +1001,32 @@ void RenderCaptureClass::Think(void)
 			if (combat != nullptr && combat->Is_Active() &&
 				!CombatManager::Is_Loading_Level() &&
 				COMBAT_CAMERA != nullptr && COMBAT_STAR != nullptr) {
-				TimeManager::Set_Fixed_Frame_Ticks(STEP_TICKS);
+				TimeManager::Set_Fixed_Frame_Ticks(NetTest::Wanted() ? -1 : STEP_TICKS);
 				Set_State(CaptureState::SETTLE);
 			}
 			break;
 		}
 
 		case CaptureState::SETTLE:
+			Traces::Test_Step();
 			if (StateFrames == 2) {
 				Test_Resolution_Change(true);
 			}
 			// OPENW3D_CAPTURE_SEQUENCE="start count step": frames start, start+step, ... with the game's own
 			// camera while game time runs (cutscenes, scripted intros), seq_000.tga ..., then finish.
+			if (MenuTour::Is_Wanted(true)) {
+				if (StateFrames == 20 || StateFrames == 40) {
+					Spawn_Test_Models();
+				}
+				Update_Test_Vehicle();
+				if (StateFrames <= 60) {
+					break;
+				}
+				if (MenuTour::Think(OutDir)) {
+					Finish();
+				}
+				break;
+			}
 			if (const char *sequence = getenv("OPENW3D_CAPTURE_SEQUENCE")) {
 				if (StateFrames == 20 || StateFrames == 40) {
 					Spawn_Test_Models();
@@ -1119,6 +1169,7 @@ void RenderCaptureClass::Think(void)
 		case CaptureState::PLAY:
 		{
 			const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - PlayStart).count();
+			NetTest::Play_Step(wall, OutDir.c_str());
 			PlayGameSeconds += TimeManager::Get_Frame_Seconds();
 			GameModeClass *combat = GameModeManager::Find("Combat");
 			if (PlayLog != nullptr) {
@@ -1140,6 +1191,13 @@ void RenderCaptureClass::Think(void)
 				if (PlayLog != nullptr) {
 					fclose(PlayLog);
 					PlayLog = nullptr;
+				}
+				if (NetTest::Next_Level(MapName)) {		// OPENW3D_PLAY_LEVELS: the same again on the next level
+					GameInitMgrClass::End_Game();
+					GameInitMgrClass::Display_End_Game_Menu();
+					TimeManager::Set_Fixed_Frame_Ticks(STEP_TICKS);
+					Set_State(CaptureState::WAIT_MENU);
+					break;
 				}
 				Finish();
 			}

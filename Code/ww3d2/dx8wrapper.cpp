@@ -638,19 +638,32 @@ void DX8Wrapper::Enumerate_Devices()
 	}
 }
 
+// OpenW3D: the resolution when none has been chosen yet: the main monitor's own, or 1280 x 720 in a window.
+static void Get_First_Resolution(bool windowed, int &width, int &height)
+{
+	DEVMODEA mode = {};
+	mode.dmSize = sizeof(mode);
+	const bool known = !windowed && EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0;
+	width = known ? int(mode.dmPelsWidth) : 1280;
+	height = known ? int(mode.dmPelsHeight) : 720;
+}
+
 bool DX8Wrapper::Set_Any_Render_Device(void)
 {
 	// Then fullscreen
 	int dev_number;
+	int width, height;
+	Get_First_Resolution(false, width, height);
 	for (dev_number = 0; dev_number < _RenderDeviceNameTable.Count(); dev_number++) {
-		if (Set_Render_Device(dev_number,-1,-1,-1,0,false)) {
+		if (Set_Render_Device(dev_number,width,height,-1,0,true)) {
 			return true;
 		}
 	}
 
 	// Try windowed first
+	Get_First_Resolution(true, width, height);
 	for (dev_number = 0; dev_number < _RenderDeviceNameTable.Count(); dev_number++) {
-		if (Set_Render_Device(dev_number,-1,-1,-1,1,false)) {
+		if (Set_Render_Device(dev_number,width,height,-1,1,true)) {
 			return true;
 		}
 	}
@@ -1309,6 +1322,9 @@ bool DX8Wrapper::Registry_Load_Render_Device( const char * sub_key, bool resize_
 													TextureBitDepth) &&
 			(*name != 0))
 	{
+		if (width <= 0 || height <= 0) {	// OpenW3D: none chosen yet: the monitor's own (a window: 1280 x 720)
+			Get_First_Resolution(windowed > 0, width, height);
+		}
 		WWDEBUG_SAY(( "Device %s (%d X %d) %d bit windowed:%d\n", name,width,height,depth,windowed));
 
 		if (TextureBitDepth==16 || TextureBitDepth==32) {

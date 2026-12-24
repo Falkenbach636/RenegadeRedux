@@ -576,6 +576,7 @@ bool Device::Create_Draw_Resources(void)
 	Create_Particle_Lighting();
 	Create_Grass_Resources();
 	Create_Tree_Resources();
+	Create_Traces();
 	GroundDetail = BumpStrength > 0.0f ? 1.0f : 0.0f;		// part of the "Bump maps" option
 	if (const char *detail = getenv("OPENW3D_GROUND_DETAIL")) {
 		GroundDetail = float(atof(detail));
@@ -618,6 +619,7 @@ void Device::Destroy_Draw_Resources(void)
 	Destroy_Particle_Lighting();
 	Destroy_Tree_Resources();
 	Destroy_Grass_Resources();
+	Destroy_Traces();
 	if (ParticleDepth.Image) {
 		if (ParticleDepth.View) vkDestroyImageView(Dev, ParticleDepth.View, nullptr);
 		vmaDestroyImage(Allocator, ParticleDepth.Image, ParticleDepth.Allocation);
@@ -881,11 +883,12 @@ VkSampler Device::Get_Sampler(unsigned stage)
 	VkSamplerCreateInfo info = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
 	// With the ground detail on, the world always gets 16x anisotropic filtering: ground seen at a flat angle smears
 	// without it, whatever the game's own texture filter setting.
-	const bool forced = sharp && s[D3DSAMP_MIPFILTER] == D3DTEXF_LINEAR && s[D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
+	// (the setting "Bilinear", which nearly everyone has, picks the nearest mip level: counted in, and blended too)
+	const bool forced = sharp && s[D3DSAMP_MIPFILTER] != D3DTEXF_NONE && s[D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
 	const bool aniso = forced || s[D3DSAMP_MINFILTER] == D3DTEXF_ANISOTROPIC || s[D3DSAMP_MAGFILTER] == D3DTEXF_ANISOTROPIC;
 	info.magFilter = s[D3DSAMP_MAGFILTER] <= D3DTEXF_POINT ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 	info.minFilter = s[D3DSAMP_MINFILTER] <= D3DTEXF_POINT ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-	info.mipmapMode = s[D3DSAMP_MIPFILTER] == D3DTEXF_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	info.mipmapMode = forced || s[D3DSAMP_MIPFILTER] == D3DTEXF_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
 	info.addressModeU = Address_Mode(s[D3DSAMP_ADDRESSU]);
 	info.addressModeV = Address_Mode(s[D3DSAMP_ADDRESSV]);
 	info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -1229,7 +1232,7 @@ HRESULT Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT base_vertex, UIN
 			out.spot = { std::cos(l.Theta * 0.5f), std::cos(l.Phi * 0.5f), 0.0f, 0.0f };
 		}
 	}
-	c.vs_flags = { vs, int(fog_mode), light_count, 0 };
+	c.vs_flags = { vs, int(fog_mode), light_count, TracesOn && DrawLighting == RhiDrawLighting::DYNAMIC && (DrawObject == nullptr || MotionHasMoved) ? 1 : 0 };
 	c.mat_sources = { int(RenderStates[D3DRS_AMBIENTMATERIALSOURCE]), int(RenderStates[D3DRS_DIFFUSEMATERIALSOURCE]),
 					  int(RenderStates[D3DRS_SPECULARMATERIALSOURCE]), int(RenderStates[D3DRS_EMISSIVEMATERIALSOURCE]) };
 

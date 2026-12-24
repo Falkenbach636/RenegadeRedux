@@ -1,0 +1,108 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS
+#include "rt_common.glsl"
+
+// What each pixel shows, for all ray traced passes: one ray from the eye finds the surface of the scene that the
+// rasteriser drew there (rt_surface in rt_common.glsl reads the result), so the passes need not each trace it again.
+// Also lists the tiles that have work for the passes that only deal with some surfaces (rt_tiles.glsl).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene_depth;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT scene;
+layout(set = 1, binding = 7, rgba32ui) uniform writeonly uimage2D surface_out;
+
+layout(push_constant) uniform Constants
+{
+	mat4 inverse_vp;	// inverse of the current view-projection (D3D layout)
+	vec4 eye;			// camera position (world)
+	vec4 render;		// width, height, jitter x, jitter y (render pixels)
+	vec4 sun;
+	vec4 params;		// x = 1: water has its own pass, y = 1: the shadow pass shows a debug view (every surface)
+} pc;
+
+shared uint lists;
+
+vec3 world_at(vec2 p, float depth)
+{
+	vec2 screen = p - pc.render.zw;
+	vec4 clip = vec4(2.0 * screen.x / pc.render.x - 1.0, 1.0 - 2.0 * screen.y / pc.render.y, depth, 1.0);
+	vec4 h = pc.inverse_vp * clip;
+	return h.xyz / h.w;
+}
+
+// The lists this pixel's tile belongs to (bits).
+uint find_surface(ivec2 p)
+{
+	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
+		return 0u;
+	}
+	float depth = texelFetch(scene_depth, p, 0).r;
+	if (depth >= 1.0) {
+		imageStore(surface_out, p, uvec4(0u));
+		return 0u;
+	}
+	vec3 world = world_at(vec2(p), depth);
+	bool grass = rt_grass_to_ground(p, world);
+	bool leaf = rt_leaf(p) > 0.0;
+	float distance = length(world - pc.eye.xyz);
+	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
+	uint bits = leaf ? 1u << RT_TILES_LIGHT : 0u;
+
+	rayQueryEXT query;
+	RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
+	RT_PROCEED(query)
+	if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+		imageStore(surface_out, p, uvec4(0u));
+		return bits;
+	}
+	float t = rayQueryGetIntersectionTEXT(query, true);
+	if (!grass && abs(t - distance) > distance * 0.02 + 0.05) {
+		imageStore(surface_out, p, uvec4(0u));		// something the scene does not have
+		return bits;
+	}
+	int custom = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+	imageStore(surface_out, p, rt_pack_surface(custom, rayQueryGetIntersectionPrimitiveIndexEXT(query, true),
+		rayQueryGetIntersectionBarycentricsEXT(query, true), t));
+
+	int index = rt_material_index(custom);
+	uint flags = index >= 0 ? rt_materials[index].flags : 0u;
+	uint reflect = index >= 0 && !grass ? rt_materials[index].reflect : 0u;
+	bool relit = rt_sun_color.w > 0.0 && (flags & RT_MATERIAL_RELIGHT) != 0u && (flags & RT_MATERIAL_COLOR) != 0u;
+	bool own_body = (flags & RT_MATERIAL_CONTAINS_EYE) != 0u;
+	if ((!own_body && !relit) || pc.params.y > 0.5) {
+		bits |= 1u << RT_TILES_LIGHT;
+	}
+	if (!leaf && (flags & RT_MATERIAL_GI) != 0u && (!own_body || (flags & RT_MATERIAL_VIEW_MODEL) != 0u)) {
+		bits |= 1u << RT_TILES_GI;
+	}
+	if (reflect != 0u) {
+		bits |= reflect == RT_REFLECT_WATER && pc.params.x > 0.5 ? 1u << RT_TILES_WATER : 1u << RT_TILES_REFLECT;
+	}
+	return bits;
+}
+
+void main()
+{
+	if (gl_LocalInvocationIndex == 0u) {
+		lists = 0u;
+	}
+	barrier();
+	uint bits = find_surface(ivec2(gl_GlobalInvocationID.xy));
+	if (bits != 0u) {
+		atomicOr(lists, bits);
+	}
+	barrier();
+	if (gl_LocalInvocationIndex == 0u) {
+		uint tile = gl_WorkGroupID.x | (gl_WorkGroupID.y << 16);
+		uint room = rt_tile_args[0].w;
+		for (uint i = 0u; i < 4u; ++i) {
+			if ((lists & (1u << i)) != 0u) {
+				rt_tiles[i * room + atomicAdd(rt_tile_args[i].x, 1u)] = tile;
+			}
+		}
+	}
+}

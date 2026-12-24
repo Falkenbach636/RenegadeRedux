@@ -42,4 +42,5 @@
 ** It returns false and leaves the dialogs untouched if another menu is open.
 */
 void	Screen_Resolution_Changed (void);
+void	HUD_Scale_Changed (void);		// after Render2DClass::Set_UI_Scale: lays out the HUD again
 bool	Screen_Resolution_Reopen_Menus (void);

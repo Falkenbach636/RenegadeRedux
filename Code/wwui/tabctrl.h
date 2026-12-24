@@ -94,6 +94,7 @@ public:
 	void				Add_Tab (ChildDialogClass *dialog);
 	void				Remove_Tab (int index);
 	int				Get_Tab_Count (void) const { return TabList.Count (); }
+	ChildDialogClass *	Get_Tab (int index) const { return TabList[index]; }
 
 	//
 	//	Selection control

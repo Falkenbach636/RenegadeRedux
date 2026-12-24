@@ -418,6 +418,9 @@ bool Device::Create_Device_Objects(void)
 	features.features.tessellationShader = VK_TRUE;	// smooth silhouettes (PN triangles)
 	features.features.depthBiasClamp = VK_TRUE;
 	features.features.independentBlend = VK_TRUE;	// motion / reactive attachments blend differently from colour
+	VkPhysicalDeviceFeatures supported = {};
+	vkGetPhysicalDeviceFeatures(Ctx->Physical, &supported);
+	features.features.shaderInt16 = supported.shaderInt16;	// used by FSR's shaders
 
 	std::vector<const char *> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
 
@@ -604,8 +607,10 @@ bool Device::Is_Main_Thread(void) const
 */
 bool Device::Create_Swapchain(void)
 {
-	VkSurfaceCapabilitiesKHR caps;
-	vkGetPhysicalDeviceSurfaceCapabilitiesKHR(Ctx->Physical, WindowSurface, &caps);
+	VkSurfaceCapabilitiesKHR caps = {};
+	if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(Ctx->Physical, WindowSurface, &caps) != VK_SUCCESS) {
+		return false;	// the window is gone
+	}
 
 	if (Params.BackBufferWidth == 0 || Params.BackBufferHeight == 0) {
 #ifdef _WIN32

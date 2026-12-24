@@ -102,6 +102,9 @@ bool Rhi_Get_Ray_Traced_Relight(void) { return RayTracedRelight; }
 static bool Enhancements[int(RhiEnhancement::COUNT)] = {};
 void Rhi_Set_Enhancement(RhiEnhancement which, bool on) { Enhancements[int(which)] = on; }
 bool Rhi_Get_Enhancement(RhiEnhancement which) { return Enhancements[int(which)]; }
+static int FogQuality = 2;
+void Rhi_Set_Volumetric_Fog_Quality(int quality) { FogQuality = quality < 1 ? 1 : quality > 3 ? 3 : quality; }
+int Rhi_Get_Volumetric_Fog_Quality(void) { return FogQuality; }
 
 void Rhi_Set_Upscaler(RhiUpscaler upscaler)
 {

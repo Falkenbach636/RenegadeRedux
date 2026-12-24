@@ -58,7 +58,9 @@ bool Device::Create_Volumetric_Pipeline(void)
 		const char *text = getenv(name);
 		return text != nullptr ? std::min(std::max(atoi(text), low), high) : value;
 	};
-	// Fixed settings as specialization constants (rt_volumetric.comp ids 0..4).
+	// 1 low, 2 medium, 3 high (a sun and a lamp ray at every sample, four times the rays of medium).
+	const int quality = env_int("OPENW3D_VOLUMETRIC_QUALITY", VolumetricFogQuality, 1, 3);
+	// Fixed settings as specialization constants (rt_volumetric.comp ids 0..5).
 	struct
 	{
 		int32_t steps;
@@ -66,21 +68,24 @@ bool Device::Create_Volumetric_Pipeline(void)
 		float light_g;
 		float height_falloff;
 		float sun_angle;
+		int32_t rays;
 	} data = {
-		env_int("OPENW3D_VOLUMETRIC_STEPS", 12, 4, 64),
+		env_int("OPENW3D_VOLUMETRIC_STEPS", quality <= 1 ? 8 : 12, 4, 64),
 		env_float("OPENW3D_VOLUMETRIC_SUN_G", 0.4f, -0.9f, 0.95f),
 		env_float("OPENW3D_VOLUMETRIC_LIGHT_G", 0.2f, -0.9f, 0.95f),
 		env_float("OPENW3D_VOLUMETRIC_HEIGHT_FALLOFF", 0.015f, 0.0f, 1.0f),
 		RtSunAngle,
+		env_int("OPENW3D_VOLUMETRIC_RAYS", quality <= 1 ? 2 : (quality == 2 ? 3 : 12), 1, 64),
 	};
-	const VkSpecializationMapEntry entries[5] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 3, 12, 4 }, { 4, 16, 4 } };
-	const VkSpecializationInfo spec = { 5, entries, sizeof(data), &data };
+	const VkSpecializationMapEntry entries[6] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 3, 12, 4 }, { 4, 16, 4 }, { 5, 20, 4 } };
+	const VkSpecializationInfo spec = { 6, entries, sizeof(data), &data };
 	RtVolumetricPipeline = Rt_Compute_Pipeline(Dev, RtLayout, rt_volumetric_comp_spv, sizeof(rt_volumetric_comp_spv), &spec);
 	if (RtVolumetricPipeline == VK_NULL_HANDLE) {
 		Log("RT: volumetric fog pipeline creation failed%c", 10);
 		return false;
 	}
-	Log("RT: volumetric fog pipeline (%d steps, sun g %.2f, light g %.2f, height fall-off %.3f)%c", data.steps, data.sun_g, data.light_g,
+	Log("RT: volumetric fog pipeline (quality %d: %d steps, %d x 2 rays, sun g %.2f, light g %.2f, height fall-off %.3f)%c", quality, data.steps,
+		std::min(data.rays, data.steps), data.sun_g, data.light_g,
 		data.height_falloff, 10);
 	return true;
 }

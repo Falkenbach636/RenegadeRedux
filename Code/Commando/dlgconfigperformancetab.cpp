@@ -36,6 +36,10 @@
 
 #include "renegadedialog.h"
 #include "dlgconfigperformancetab.h"
+#include "localtext.h"
+#include "optionnotes.h"
+#include "comboboxctrl.h"
+#include "widestring.h"
 #include "registry.h"
 #include "comboboxctrl.h"
 #include "sliderctrl.h"
@@ -68,7 +72,7 @@ typedef struct _PERFORMANCE_SETTING
 /////////////////////////////////////////////////////////////////////////////
 
 const int MAX_PERFORMANCE_LEVELS	= 4;
-const int MAX_EXPERT_OPTIONS		= 7;
+const int MAX_EXPERT_OPTIONS		= 6;
 
 PERFORMANCE_SETTING _PerformanceLevels[MAX_PERFORMANCE_LEVELS][MAX_EXPERT_OPTIONS] =
 {
@@ -81,8 +85,7 @@ PERFORMANCE_SETTING _PerformanceLevels[MAX_PERFORMANCE_LEVELS][MAX_EXPERT_OPTION
 		{IDC_PARTICLE_DETAIL_SLIDER, 0},
 		{IDC_SURFACE_DETAIL_SLIDER, 0},
 		{IDC_GEOMETRY_DETAIL_SLIDER, 0},
-		{IDC_TERRAIN_SHADOW_CHECK, 0},
-		{IDC_NPATCH_CHECK, 0}
+		{IDC_TERRAIN_SHADOW_CHECK, 0}
 	},
 
 	{
@@ -91,8 +94,7 @@ PERFORMANCE_SETTING _PerformanceLevels[MAX_PERFORMANCE_LEVELS][MAX_EXPERT_OPTION
 		{IDC_PARTICLE_DETAIL_SLIDER, 0},
 		{IDC_SURFACE_DETAIL_SLIDER, 0},
 		{IDC_GEOMETRY_DETAIL_SLIDER, 0},
-		{IDC_TERRAIN_SHADOW_CHECK, 0},
-		{IDC_NPATCH_CHECK, 0}
+		{IDC_TERRAIN_SHADOW_CHECK, 0}
 	},
 
 	{
@@ -101,8 +103,7 @@ PERFORMANCE_SETTING _PerformanceLevels[MAX_PERFORMANCE_LEVELS][MAX_EXPERT_OPTION
 		{IDC_PARTICLE_DETAIL_SLIDER, 1},
 		{IDC_SURFACE_DETAIL_SLIDER, 1},
 		{IDC_GEOMETRY_DETAIL_SLIDER, 1},
-		{IDC_TERRAIN_SHADOW_CHECK, 1},
-		{IDC_NPATCH_CHECK, 0}
+		{IDC_TERRAIN_SHADOW_CHECK, 1}
 	},
 
 	//
@@ -114,8 +115,7 @@ PERFORMANCE_SETTING _PerformanceLevels[MAX_PERFORMANCE_LEVELS][MAX_EXPERT_OPTION
 		{IDC_PARTICLE_DETAIL_SLIDER, 2},
 		{IDC_SURFACE_DETAIL_SLIDER, 2},
 		{IDC_GEOMETRY_DETAIL_SLIDER, 2},
-		{IDC_TERRAIN_SHADOW_CHECK, 1},
-		{IDC_NPATCH_CHECK, 0}
+		{IDC_TERRAIN_SHADOW_CHECK, 1}
 	},
 };
 
@@ -126,7 +126,18 @@ const char *VALUE_NAME_SHADOW_MODE		= "ShadowMode";
 const char *VALUE_NAME_STATIC_SHADOWS	= "StaticProjectors";
 const char *VALUE_NAME_TEXTURE_RES		= "TextureResolution";
 const char *VALUE_NAME_PARTICLE_DETAIL	= "ParticleDetail";
-const char *VALUE_NAME_NPATCHES			= "NPatches";
+static const char *VALUE_NAME_PRELIT_MODE		= "PrelitMode";
+static const char *VALUE_NAME_TEXTURE_FILTER	= "TextureFilterMode";
+
+static WideStringClass
+Without_Asterisk (const unichar_t *text)
+{
+	WideStringClass result = text;
+	while (result.Get_Length () > 0 && (result[int(result.Get_Length ()) - 1] == U_CHAR('*') || result[int(result.Get_Length ()) - 1] == U_CHAR(' '))) {
+		result.Erase (int(result.Get_Length ()) - 1, 1);
+	}
+	return result;
+}
 
 const int MAX_LOD_HIGH	= 10000;
 const int MAX_LOD_MED	= 5000;
@@ -261,33 +272,24 @@ DlgConfigPerformanceTabClass::Setup_Controls (void)
 	((SliderCtrlClass *)Get_Dlg_Item (IDC_SURFACE_DETAIL_SLIDER))->Set_Range (0, 2);
 	((SliderCtrlClass *)Get_Dlg_Item (IDC_PARTICLE_DETAIL_SLIDER))->Set_Range (0, 2);
 
-	const unichar_t *PRELIT_MODE_NAMES[] =
-	{
-		TRANSLATE (IDS_MENU_VERTEX),
-		TRANSLATE (IDS_MENU_MP_LIGHTMAPS),
-		TRANSLATE (IDS_MENU_MT_LIGHTMAPS)
-	};
-
-	Set_Dlg_Item_Text (IDC_LIGHTING_MODE, PRELIT_MODE_NAMES [WW3D::Get_Prelit_Mode()]);
-	Enable_Dlg_Item (IDC_LIGHTING_MODE,	false);
-
-	const unichar_t *TEXTURE_FILTER_NAMES[] =
-	{
-		TRANSLATE (IDS_BILINEAR),
-		TRANSLATE (IDS_TRILINEAR),
-		TRANSLATE (IDS_ANISOTROPIC)
-	};
-
-	Set_Dlg_Item_Text (IDC_TEXTURE_FILTER, TEXTURE_FILTER_NAMES [WW3D::Get_Texture_Filter()]);
-	Enable_Dlg_Item (IDC_TEXTURE_FILTER, false);
-
 	//
-	//	Disable the checkbox if NPatches aren't supported
+	//	OpenW3D: lighting mode and texture filter could only be changed with the separate configuration program.
+	// The lighting mode is read while the models are loaded: it needs a restart. Multi-pass and multi-texture
+	// lightmaps give the same picture, so they are one choice.
 	//
-	if (DX8Wrapper::Get_Current_Caps() && DX8Wrapper::Get_Current_Caps()->Support_NPatches () == false) {
-		Check_Dlg_Button (IDC_NPATCH_CHECK, false);
-		Enable_Dlg_Item (IDC_NPATCH_CHECK, false);
-	}
+	ComboBoxCtrlClass *combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LIGHTING_MODE);
+	combo->Add_String (TRANSLATE (IDS_MENU_VERTEX));
+	combo->Add_String (Local_Text (U_CHAR("Lightmaps")));
+
+	combo = (ComboBoxCtrlClass *)Get_Dlg_Item (IDC_TEXTURE_FILTER);
+	combo->Add_String (TRANSLATE (IDS_BILINEAR));
+	combo->Add_String (TRANSLATE (IDS_TRILINEAR));
+	combo->Add_String (TRANSLATE (IDS_ANISOTROPIC));
+
+	//	The asterisk in the original text meant that program
+	Set_Dlg_Item_Text (IDC_LIGHTING_LABEL, Without_Asterisk (TRANSLATE (IDS_MENU_TEXT748)) + U_CHAR(" *"));
+	Set_Dlg_Item_Text (IDC_FILTER_LABEL, Without_Asterisk (TRANSLATE (IDS_TEXTURE_FILTER)));
+	Get_Dlg_Item (IDC_RESTART_NOTE)->Set_Text_Color (Vector3 (1.0F, 1.0F, 1.0F));
 
 	return ;
 }
@@ -320,7 +322,8 @@ DlgConfigPerformanceTabClass::Load_Values (void)
 		int shadow_mode		= registry.Get_Int (VALUE_NAME_SHADOW_MODE, PhysicsSceneClass::SHADOW_MODE_BLOBS_PLUS);
 		int texture_red		= registry.Get_Int (VALUE_NAME_TEXTURE_RES, 0);
 		int particle_detail	= registry.Get_Int (VALUE_NAME_PARTICLE_DETAIL, 1);
-		int npatches			= registry.Get_Int (VALUE_NAME_NPATCHES, 0);
+		int prelit_mode		= registry.Get_Int (VALUE_NAME_PRELIT_MODE, WW3D::PRELIT_MODE_LIGHTMAP_MULTI_TEXTURE);
+		int texture_filter	= registry.Get_Int (VALUE_NAME_TEXTURE_FILTER, 0);
 
 		//
 		//	Get the surface effect mode
@@ -358,7 +361,8 @@ DlgConfigPerformanceTabClass::Load_Values (void)
 		//	Check the checkbox controls (if necessary)
 		//
 		Check_Dlg_Button (IDC_TERRAIN_SHADOW_CHECK, bool(static_shadows != 0));
-		Check_Dlg_Button (IDC_NPATCH_CHECK, bool(npatches != 0));
+		((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LIGHTING_MODE))->Set_Curr_Sel (prelit_mode != WW3D::PRELIT_MODE_VERTEX ? 1 : 0);
+		((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_TEXTURE_FILTER))->Set_Curr_Sel (std::min (std::max (texture_filter, 0), 2));
 	}
 
 	return ;
@@ -481,7 +485,6 @@ DlgConfigPerformanceTabClass::Get_Settings (DynamicVectorClass<int> &settings)
 			//	Read the values from either checkbox
 			//
 			case IDC_TERRAIN_SHADOW_CHECK:
-			case IDC_NPATCH_CHECK:
 				curr_value = Is_Dlg_Button_Checked (ctrl_id);
 				break;
 		}
@@ -530,7 +533,6 @@ DlgConfigPerformanceTabClass::Update_Expert_Controls (int level)
 			//	Update any of the check boxes via the same mechanism
 			//
 			case IDC_TERRAIN_SHADOW_CHECK:
-			case IDC_NPATCH_CHECK:
 				Check_Dlg_Button (ctrl_id, bool(_PerformanceLevels[level][index].value == 1));
 				break;
 		}
@@ -589,7 +591,6 @@ DlgConfigPerformanceTabClass::On_Apply (void)
 		int surface_effect	= surface_effect_slider->Get_Pos ();
 		int particle_detail	= particle_slider->Get_Pos ();
 		int static_shadows	= Is_Dlg_Button_Checked (IDC_TERRAIN_SHADOW_CHECK);
-		int npatches			= Is_Dlg_Button_Checked (IDC_NPATCH_CHECK);
 
 		//
 		//	Determine a good LOD budget to use
@@ -616,47 +617,35 @@ DlgConfigPerformanceTabClass::On_Apply (void)
 		registry.Set_Int (VALUE_NAME_TEXTURE_RES,		std::max (2 - texture_red, 0));
 		registry.Set_Int (VALUE_NAME_PARTICLE_DETAIL, particle_detail);
 
-		if (DX8Wrapper::Get_Current_Caps() && DX8Wrapper::Get_Current_Caps()->Support_NPatches ()) {
-			registry.Set_Int (VALUE_NAME_NPATCHES,	npatches);
+		int selection = ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_LIGHTING_MODE))->Get_Curr_Sel ();
+		const int old_mode = registry.Get_Int (VALUE_NAME_PRELIT_MODE, WW3D::PRELIT_MODE_LIGHTMAP_MULTI_TEXTURE);
+		if (selection >= 0 && (selection != 0) != (old_mode != WW3D::PRELIT_MODE_VERTEX)) {
+			const int new_mode = selection != 0 ? WW3D::PRELIT_MODE_LIGHTMAP_MULTI_TEXTURE : WW3D::PRELIT_MODE_VERTEX;
+			OptionNotes::Restart_Option_Changed (VALUE_NAME_PRELIT_MODE, old_mode, new_mode);
+			registry.Set_Int (VALUE_NAME_PRELIT_MODE, new_mode);
+		}
+		selection = ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_TEXTURE_FILTER))->Get_Curr_Sel ();
+		if (selection >= 0) {
+			registry.Set_Int (VALUE_NAME_TEXTURE_FILTER, selection);
+			WW3D::Set_Texture_Filter (selection);
 		}
 
 		//
-		//	Pass the values onto the game
+		//	Apply the changes. The scene is gone already when the game is closed (Alt+F4, window button) with
+		// this screen open: the settings above are saved, there is nothing left to apply them to.
 		//
-		COMBAT_SCENE->Set_Polygon_Budgets (lod_budget, lod_budget);
-		COMBAT_SCENE->Enable_Dynamic_Projectors ((shadow_mode != PhysicsSceneClass::SHADOW_MODE_NONE));
-		COMBAT_SCENE->Enable_Static_Projectors ((static_shadows != 0));
-		// Note! It is important to invalidate all textures when
-		// changing the amount of render targets, as render target
-		// creation may have problems if the card is running low on
-		// texture memory!
-		if (COMBAT_SCENE->Get_Shadow_Mode()!=(PhysicsSceneClass::ShadowEnum)shadow_mode) {
-			WW3D::_Invalidate_Textures();
-			COMBAT_SCENE->Set_Shadow_Mode ((PhysicsSceneClass::ShadowEnum)shadow_mode);
+		if (COMBAT_SCENE != nullptr) {
+			COMBAT_SCENE->Set_Polygon_Budgets (lod_budget, lod_budget);
+			COMBAT_SCENE->Enable_Dynamic_Projectors ((shadow_mode != PhysicsSceneClass::SHADOW_MODE_NONE));
+			COMBAT_SCENE->Enable_Static_Projectors ((static_shadows != 0));
+			if (COMBAT_SCENE->Get_Shadow_Mode()!=(PhysicsSceneClass::ShadowEnum)shadow_mode) {
+				WW3D::_Invalidate_Textures();
+				COMBAT_SCENE->Set_Shadow_Mode ((PhysicsSceneClass::ShadowEnum)shadow_mode);
+			}
+			WW3D::Set_Texture_Reduction (std::max (2 - texture_red, 0));
+			SurfaceEffectsManager::Set_Mode ((SurfaceEffectsManager::MODE)surface_effect);
 		}
-		WW3D::Set_Texture_Reduction (std::max (2 - texture_red, 0));
-		SurfaceEffectsManager::Set_Mode ((SurfaceEffectsManager::MODE)surface_effect);
-
-		if (DX8Wrapper::Get_Current_Caps() && DX8Wrapper::Get_Current_Caps()->Support_NPatches ()) {
-			registry.Set_Int (VALUE_NAME_NPATCHES,	npatches);
-		}
-
-		//
-		//	Pass the values onto the game
-		//
-		COMBAT_SCENE->Set_Polygon_Budgets (lod_budget, lod_budget);
-		COMBAT_SCENE->Enable_Dynamic_Projectors ((shadow_mode != PhysicsSceneClass::SHADOW_MODE_NONE));
-		COMBAT_SCENE->Enable_Static_Projectors ((static_shadows != 0));
-		// Note! It is important to invalidate all textures when
-		// changing the amount of render targets, as render target
-		// creation may have problems if the card is running low on
-		// texture memory!
-		if (COMBAT_SCENE->Get_Shadow_Mode()!=(PhysicsSceneClass::ShadowEnum)shadow_mode) {
-			WW3D::_Invalidate_Textures();
-			COMBAT_SCENE->Set_Shadow_Mode ((PhysicsSceneClass::ShadowEnum)shadow_mode);
-		}
-		WW3D::Set_Texture_Reduction (std::max (2 - texture_red, 0));
-		SurfaceEffectsManager::Set_Mode ((SurfaceEffectsManager::MODE)surface_effect);
 	}
+
 	return true;
 }

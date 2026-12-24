@@ -24,7 +24,10 @@
 #ifdef W3D_HAS_OPENAL
 #include "WWAudio.h"
 #endif
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <string>
 #include <cstring>
 #include <d3d9types.h>
 
@@ -149,8 +152,12 @@ FFMpegMovieClass::FFMpegMovieClass(const char *filename, const char *subtitlenam
 	GotFrame(false),
 	FrameChanged(true),
 	TextureInfos(),
-	SubTitleManager(nullptr)
+	SubTitleManager(nullptr),
+	WidePicture(false)
 {
+	const std::string name = std::filesystem::path(filename).filename().string();
+	WidePicture = _strnicmp(name.c_str(), "R_L", 3) == 0;
+
 	if (Bink == nullptr) {
 		return;
 	}
@@ -407,10 +414,27 @@ void FFMpegMovieClass::Render()
 		}
 	}
 
+	// The movies are 4:3; keep that shape on every screen. The wide picture of the mission movies may
+	// grow until it fills a 16:9 screen, its black bars fall outside.
+	const RectClass &screen = Render2DClass::Get_Screen_Resolution();
+	const float width = std::min(screen.Width(), screen.Height() * (WidePicture ? 16.0f / 9.0f : 4.0f / 3.0f));
+	const float height = width * 0.75f;
+	const float range_x = screen.Width() / width, range_y = screen.Height() / height;
+	const RectClass range(0.5f - range_x * 0.5f, 0.5f - range_y * 0.5f, 0.5f + range_x * 0.5f, 0.5f + range_y * 0.5f);
+
+	if (range_x > 1.0f || range_y > 1.0f) {
+		Renderer.Reset();
+		Renderer.Enable_Texturing(false);
+		Renderer.Set_Coordinate_Range(RectClass(0.0f, 0.0f, 1.0f, 1.0f));
+		Renderer.Add_Quad(RectClass(0.0f, 0.0f, 1.0f, 1.0f), 0xff000000);
+		Renderer.Render();
+		Renderer.Enable_Texturing(true);
+	}
+
 	for (unsigned t = 0; t < TextureCount; ++t) {
 		Renderer.Reset();
 		Renderer.Set_Texture(TextureInfos[t].Texture);
-		Renderer.Set_Coordinate_Range(RectClass(0.0f, 0.0f, 1.0f, 1.0f));//Bink->Get_Width(),Bink->Get_Height()));
+		Renderer.Set_Coordinate_Range(range);
 
 		RectClass rect(float(TextureInfos[t].TextureLocX), float(TextureInfos[t].TextureLocY), float(TextureInfos[t].TextureWidth), float(TextureInfos[t].TextureHeight));
 		Renderer.Add_Quad(TextureInfos[t].Rect, TextureInfos[t].UV, 0xffffffff);

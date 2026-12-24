@@ -53,6 +53,7 @@ set(COMBAT_SRC
     transientlights.cpp
     skyweather.cpp
     blasteffects.cpp
+    traces.cpp
     ffactorylist.cpp
     gameobjmanager.cpp
     gameobjobserver.cpp

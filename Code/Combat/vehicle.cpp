@@ -70,6 +70,7 @@
 #include "explosion.h"
 #include "debrismgr.h"
 #include "surfaceeffects.h"
+#include "traces.h"
 #include "bitpackids.h"
 #include "wwprofile.h"
 #include "playertype.h"
@@ -1614,6 +1615,8 @@ void	VehicleGameObj::Update_Wheel_Effects( void )
 	{
 		return;
 	}
+
+	Traces::Vehicle_Moved( this );
 
 	int roll_hitter_type = SurfaceEffectsManager::HITTER_TYPE_TIRE_ROLLING;
 	int slide_hitter_type = SurfaceEffectsManager::HITTER_TYPE_TIRE_SLIDING;

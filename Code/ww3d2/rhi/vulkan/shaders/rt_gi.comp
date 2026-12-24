@@ -79,7 +79,7 @@ void none(ivec2 p)
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
 		return;
 	}
@@ -92,28 +92,22 @@ void main()
 	float distance = length(world - pc.eye.xyz);
 	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
 
-	// Primary ray: a surface whose ambient term we replace?
-	rayQueryEXT query;
-	rayQueryInitializeEXT(query, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_SEEN, pc.eye.xyz, 0.01, view_dir, distance * 1.05 + 0.5);
-	RT_PROCEED(query)
-	if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+	// A surface whose ambient term we replace?
+	RtSurface here = rt_surface(p);
+	int material_index = rt_material_index(here.custom);
+	if (!here.found || material_index < 0) {
 		none(p);
 		return;
 	}
-	float t_primary = rayQueryGetIntersectionTEXT(query, true);
-	int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
-	if (abs(t_primary - distance) > distance * 0.02 + 0.05 || material_index < 0) {
-		none(p);
-		return;
-	}
+	float t_primary = here.t;
 	RtMaterial m = rt_materials[material_index];
 	if ((m.flags & RT_MATERIAL_GI) == 0u || ((m.flags & RT_MATERIAL_CONTAINS_EYE) != 0u && (m.flags & RT_MATERIAL_VIEW_MODEL) == 0u)) {
 		none(p);
 		return;
 	}
-	uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
-	vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
-	mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
+	uvec3 tri = rt_triangle(m, here.primitive);
+	vec3 w = rt_weights(here.barycentrics);
+	mat4x3 to_world = rt_to_world(m);
 	vec3 geometric = world_normal(to_world, rt_object_normal(m, tri));
 	if (dot(geometric, view_dir) > 0.0) {
 		geometric = -geometric;
@@ -139,7 +133,6 @@ void main()
 	bool held = (m.flags & RT_MATERIAL_VIEW_MODEL) != 0u;		// the weapon in first person
 	vec3 hit_point = pc.eye.xyz + view_dir * t_primary;
 	vec3 origin = hit_point + geometric * (0.02 + distance * 0.001);
-	mat4 vp = inverse(pc.inverse_vp);
 	vec3 t_axis, b_axis;
 	basis(normal, t_axis, b_axis);
 	vec3 radiance = vec3(0.0);
@@ -161,7 +154,7 @@ void main()
 		float t = rayQueryGetIntersectionTEXT(ray, true);
 		vec3 hit = origin + direction * t;
 		// On screen (and the visible surface there)? The frame has its outgoing light.
-		vec4 clip = vp * vec4(hit, 1.0);
+		vec4 clip = rt_vp * vec4(hit, 1.0);
 		if (clip.w > 1e-5) {
 			vec2 ndc = clip.xy / clip.w;
 			vec2 s_pos = vec2((ndc.x + 1.0) * 0.5 * pc.render.x + pc.render.z, (1.0 - ndc.y) * 0.5 * pc.render.y + pc.render.w);

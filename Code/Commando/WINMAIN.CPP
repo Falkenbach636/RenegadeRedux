@@ -89,6 +89,7 @@
 #include "formconv.h"
 #include "AutoStart.h"
 #include "ConsoleMode.h"
+#include "mainloop.h"
 #include "specialbuilds.h"
 #include "slavemaster.h"
 
@@ -595,6 +596,10 @@ LRESULT CALLBACK Main_Window_Proc( HWND hwnd, UINT message, WPARAM wParam, LPARA
 		/*
 		** Main window destruction
 		*/
+		case WM_CLOSE:		// "End task" and the like: leave in order, instead of drawing on without a window
+			Stop_Main_Loop (EXIT_SUCCESS);
+			return (0);
+
 		case WM_DESTROY:
 			ReleaseCapture ();
 			PostQuitMessage (0);

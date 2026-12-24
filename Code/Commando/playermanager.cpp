@@ -35,6 +35,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "playermanager.h"
+#include "localtext.h"
 
 #include <win.h>
 #include <stdio.h>
@@ -94,7 +95,9 @@ void cPlayerManager::Onetime_Init(void)
 		WWASSERT(PTextRenderer == nullptr);
 		PTextRenderer = new Render2DTextClass(PFont);
    	WWASSERT(PTextRenderer != nullptr);
+		Render2DClass::Begin_UI_Scale();	// drawn with the HUD (HUD scaling)
 		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		Render2DClass::End_UI_Scale();
 	}
    memset(Player_Array, 0, sizeof(Player_Array));
 }
@@ -121,7 +124,9 @@ void cPlayerManager::Onetime_Shutdown(void)
 void cPlayerManager::Update_Screen_Size(void)
 {
 	if (PTextRenderer != nullptr) {
+		Render2DClass::Begin_UI_Scale();	// drawn with the HUD (HUD scaling)
 		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		Render2DClass::End_UI_Scale();
 		renderer_screen_size_changed = true;
 	}
 }
@@ -1018,7 +1023,7 @@ void cPlayerManager::Construct_Heading(WideStringClass & string, bool force_verb
 	// Kills
 	//
    if (is_verbose) {
-		substring.Format(U_CHAR("%-8s"), TRANSLATION(IDS_MP_KILLS));
+		substring.Format(U_CHAR("%-8s"), Short_Text(TRANSLATION(IDS_MP_KILLS), U_CHAR("Kills"), 7));
 	   string += substring;
    }
 
@@ -1026,7 +1031,7 @@ void cPlayerManager::Construct_Heading(WideStringClass & string, bool force_verb
 	// Deaths
 	//
    if (is_verbose) {
-		substring.Format(U_CHAR("%-8s"), TRANSLATION(IDS_MP_DEATHS));
+		substring.Format(U_CHAR("%-8s"), Short_Text(TRANSLATION(IDS_MP_DEATHS), U_CHAR("Deaths"), 7));
 	   string += substring;
    }
 
@@ -1327,7 +1332,7 @@ void cPlayerManager::Render_Player_List(void)
 	if (The_Game()->IsIntermission.Is_True()) {
 		XPos = int(Render2DClass::Get_Screen_Resolution().Center().X - text_len / 2.0f);
 	} else {
-		XPos = int(Render2DClass::Get_Screen_Resolution().Right - 20 - text_len);
+		XPos = int(Render2DClass::Get_HUD_Rect().Right - 20 - text_len);
 	}
 
 	//

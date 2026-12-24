@@ -75,6 +75,7 @@
 #include "diagnostics.h"
 #include "devoptions.h"
 #include "translatedb.h"
+#include "language.h"
 #include "useroptions.h"
 #include "pathmgr.h"
 #include "string_ids.h"
@@ -538,7 +539,7 @@ void Copy_Logs(unsigned version)
 {
 	RegistryClass registry( APPLICATION_SUB_KEY_NAME_DEBUG );
 	if ( registry.Is_Valid() ) {
-		if (registry.Get_Int( VALUE_NAME_DISABLE_LOG_COPYING,0 )) return;
+		if (registry.Get_Int( VALUE_NAME_DISABLE_LOG_COPYING,1 )) return;		// Westwood's own network folder: off, waiting for it could outlast the program
 	}
 
 	if (CopyThread.Is_Running()) return;
@@ -867,7 +868,7 @@ bool Game_Init(void)
 		file->Close ();								// Close the file
 		_TheFileFactory->Return_File (file);
 	}
-	//TranslateDBClass::Set_Current_Language (TranslateDBClass::LANGID_CHINESE);
+	GameLanguage::Initialize ();	// OpenW3D: the player's choice
 
 	//
 	//	Initialize the input control system

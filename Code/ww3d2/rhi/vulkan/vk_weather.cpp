@@ -376,9 +376,10 @@ void Device::Rt_Weather_Pass(VkCommandBuffer cmd)
 	vmaFlushAllocation(Allocator, buffer.Allocation, 0, VK_WHOLE_SIZE);
 
 	Init_Layout(cmd, RtOutput);
+	const bool in_place = Rt_In_Place() && wetness <= 0.0f;		// (puddles read the picture around them)
 	RtFrameData &frame = RtFrames[FrameIndex];
 	const VkDescriptorImageInfo depth_info = { PointClamp, SceneDepth.View, VK_IMAGE_LAYOUT_GENERAL };
-	const VkDescriptorImageInfo output_info = { VK_NULL_HANDLE, RtOutput.View, VK_IMAGE_LAYOUT_GENERAL };
+	const VkDescriptorImageInfo output_info = { VK_NULL_HANDLE, (in_place ? SceneColor : RtOutput).View, VK_IMAGE_LAYOUT_GENERAL };
 	const VkDescriptorImageInfo color_info = { PointClamp, SceneColor.View, VK_IMAGE_LAYOUT_GENERAL };
 	const VkDescriptorImageInfo noise_info = { RtTextureSampler, (CloudNoise.View != VK_NULL_HANDLE ? CloudNoise : DummyTexture).View, VK_IMAGE_LAYOUT_GENERAL };
 	const VkDescriptorImageInfo grass_info = { PointClamp, (GrassHeightFrame == FrameNumber && GrassHeight.View != VK_NULL_HANDLE ? GrassHeight : DummyTexture).View, VK_IMAGE_LAYOUT_GENERAL };
@@ -406,8 +407,10 @@ void Device::Rt_Weather_Pass(VkCommandBuffer cmd)
 	vkCmdDispatch(cmd, (SceneColor.Width + 7) / 8, (SceneColor.Height + 7) / 8, 1);
 	Barrier_All(cmd);
 	BoundPipeline = VK_NULL_HANDLE;
-	Copy_Image(cmd, RtOutput, SceneColor);
-	Barrier_All(cmd);
+	if (!in_place) {
+		Copy_Image(cmd, RtOutput, SceneColor);
+		Barrier_All(cmd);
+	}
 }
 
 } // namespace vkrhi

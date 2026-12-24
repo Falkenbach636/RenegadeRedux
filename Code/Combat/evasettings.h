@@ -132,8 +132,9 @@ EvaSettingsDefClass::Get_Objectives_Screen_Rect (void) const
 	//
 	//	Convert the normalized screen coords to pixels
 	//
-	const RectClass &screen_rect = Render2DClass::Get_Screen_Resolution ();
+	const RectClass screen_rect = Render2DClass::Get_HUD_Rect ();
 	adjusted_rect.Scale (Vector2 (screen_rect.Width (), screen_rect.Height ()));
+	adjusted_rect += screen_rect.Upper_Left ();
 	adjusted_rect.Left	= float (int(adjusted_rect.Left + 0.5F));
 	adjusted_rect.Top		= float (int(adjusted_rect.Top + 0.5F));
 	adjusted_rect.Right	= float (int(adjusted_rect.Right + 0.5F));
@@ -153,8 +154,9 @@ EvaSettingsDefClass::Get_Objectives_Text_Rect (void) const
 	//
 	//	Convert the normalized screen coords to pixels
 	//
-	const RectClass &screen_rect = Render2DClass::Get_Screen_Resolution ();
+	const RectClass screen_rect = Render2DClass::Get_HUD_Rect ();
 	adjusted_rect.Scale (Vector2 (screen_rect.Width (), screen_rect.Height ()));
+	adjusted_rect += screen_rect.Upper_Left ();
 	adjusted_rect.Left	= float (int(adjusted_rect.Left + 0.5F));
 	adjusted_rect.Top		= float (int(adjusted_rect.Top + 0.5F));
 	adjusted_rect.Right	= float (int(adjusted_rect.Right + 0.5F));
@@ -174,8 +176,9 @@ EvaSettingsDefClass::Get_Messages_Screen_Rect (void) const
 	//
 	//	Convert the normalized screen coords to pixels
 	//
-	const RectClass &screen_rect = Render2DClass::Get_Screen_Resolution ();
+	const RectClass screen_rect = Render2DClass::Get_HUD_Rect ();
 	adjusted_rect.Scale (Vector2 (screen_rect.Width (), screen_rect.Height ()));
+	adjusted_rect += screen_rect.Upper_Left ();
 	adjusted_rect.Left	= float (int(adjusted_rect.Left + 0.5F));
 	adjusted_rect.Top		= float (int(adjusted_rect.Top + 0.5F));
 	adjusted_rect.Right	= float (int(adjusted_rect.Right + 0.5F));
@@ -195,8 +198,9 @@ EvaSettingsDefClass::Get_Messages_Text_Rect (void) const
 	//
 	//	Convert the normalized screen coords to pixels
 	//
-	const RectClass &screen_rect = Render2DClass::Get_Screen_Resolution ();
+	const RectClass screen_rect = Render2DClass::Get_HUD_Rect ();
 	adjusted_rect.Scale (Vector2 (screen_rect.Width (), screen_rect.Height ()));
+	adjusted_rect += screen_rect.Upper_Left ();
 	adjusted_rect.Left	= float (int(adjusted_rect.Left + 0.5F));
 	adjusted_rect.Top		= float (int(adjusted_rect.Top + 0.5F));
 	adjusted_rect.Right	= float (int(adjusted_rect.Right + 0.5F));
@@ -216,7 +220,7 @@ EvaSettingsDefClass::Get_Messages_Icon_Position (void) const
 	//
 	//	Convert the normalized screen coords to pixels
 	//
-	adjusted_point.X *= Render2DClass::Get_Screen_Resolution ().Width ();
+	adjusted_point.X *= Render2DClass::Get_HUD_Rect ().Width ();
 	adjusted_point.Y *= Render2DClass::Get_Screen_Resolution ().Height ();
 	return adjusted_point;
 }

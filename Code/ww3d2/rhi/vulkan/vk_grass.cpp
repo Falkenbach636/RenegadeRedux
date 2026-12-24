@@ -241,13 +241,14 @@ bool Device::Create_Grass_Resources(void)
 	GrassDistance = Env_Float("OPENW3D_GRASS_DISTANCE", GrassDistance, 10.0f, 300.0f);
 	GrassHeightScale = Env_Float("OPENW3D_GRASS_HEIGHT", GrassHeightScale, 0.1f, 5.0f);
 
-	const VkDescriptorSetLayoutBinding bindings[2] = {
+	const VkDescriptorSetLayoutBinding bindings[3] = {
 		{ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
 		{ 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
+		{ 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },		// pressed flat (vk_traces.cpp)
 	};
 	VkDescriptorSetLayoutCreateInfo set_info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 	set_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-	set_info.bindingCount = 2;
+	set_info.bindingCount = 3;
 	set_info.pBindings = bindings;
 	const VkPushConstantRange range = { VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(GrassPush) };
 	VkPipelineLayoutCreateInfo layout_info = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -340,6 +341,7 @@ void Device::LevelChanged(void)
 {
 	Tree_Clear();
 	Grass_Clear();
+	Traces_Clear();
 }
 
 void Device::Destroy_Grass_Resources(void)
@@ -1239,7 +1241,7 @@ VkPipeline Device::Grass_Pipeline(int kind)
 /*
 ** The opaque part of a scene has been drawn: plant what is new, draw the grass in view.
 */
-void Device::OpaqueWorldDone(void)
+void Device::Grass_Draw(void)
 {
 	Tree_Draw_All();
 	if (!GrassOn || GrassDraws.empty() || !World_Redirect() || SceneDepth.Image == VK_NULL_HANDLE) {
@@ -1382,6 +1384,8 @@ void Device::OpaqueWorldDone(void)
 	frame.screen[0] = (1.0f + (Temporal_Active() ? 2.0f * JitterX : 0.0f)) / vw;		// as DrawIndexedPrimitive
 	frame.screen[1] = (-1.0f - (Temporal_Active() ? 2.0f * JitterY : 0.0f)) / vh;
 	frame.screen[2] = 2.0f / std::max(proj.m[1][1] * vh, 1e-3f);
+	GpuImage *trample = Traces_Trample();
+	frame.screen[3] = trample != nullptr ? 1.0f : 0.0f;
 	frame.fog_color[0] = float((GrassFogColor >> 16) & 0xFF) / 255.0f;
 	frame.fog_color[1] = float((GrassFogColor >> 8) & 0xFF) / 255.0f;
 	frame.fog_color[2] = float(GrassFogColor & 0xFF) / 255.0f;
@@ -1492,10 +1496,12 @@ void Device::OpaqueWorldDone(void)
 				bound = true;
 				const VkDescriptorBufferInfo buffer_info = { Frames[FrameIndex].Ring, patch.Crystal ? shard_frame_offset : frame_offset, sizeof(GrassFrame) };
 				const VkDescriptorImageInfo image_info = { GrassSampler, image->View, VK_IMAGE_LAYOUT_GENERAL };
-				VkWriteDescriptorSet writes[2] = {};
+				const VkDescriptorImageInfo trample_info = { GrassSampler, (trample != nullptr ? trample : &DummyTexture)->View, VK_IMAGE_LAYOUT_GENERAL };
+				VkWriteDescriptorSet writes[3] = {};
 				writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buffer_info, nullptr };
 				writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image_info, nullptr, nullptr };
-				vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, GrassLayout, 0, 2, writes);
+				writes[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &trample_info, nullptr, nullptr };
+				vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, GrassLayout, 0, 3, writes);
 				const VkDeviceSize zero = 0;
 				vkCmdBindVertexBuffers(cmd, 0, 1, &patch.Buffer, &zero);
 			}

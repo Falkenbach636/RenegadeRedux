@@ -82,6 +82,7 @@
 #include "modpackagemgr.h"
 
 #include "translatedb.h"
+#include "language.h"
 #include "damage.h"
 #include "ccamera.h"
 #include "bones.h"
@@ -1046,6 +1047,7 @@ void _reload_game_configuration_files(void)
 		file->Close ();								// Close the file
 		_TheFileFactory->Return_File (file);
 	}
+	GameLanguage::Initialize ();		// OpenW3D: loading the file selected the language it names
 
 	// Reload scripts.dll
 	ScriptManager::Destroy_Pending();

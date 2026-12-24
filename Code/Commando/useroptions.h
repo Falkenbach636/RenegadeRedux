@@ -104,6 +104,7 @@ class cUserOptions
 		static cRegistryInt SmoothSilhouettes;
 		static cRegistryInt SoftParticles;
 		static cRegistryInt VolumetricFog;
+		static cRegistryInt VolumetricFogQuality;	// 1 low, 2 medium, 3 high
 		static cRegistryInt VolumetricSmoke;
 		static cRegistryInt DynamicLights;
 		static cRegistryInt Hdr;

@@ -93,6 +93,7 @@
 #include "suicideevent.h"
 #include "assetstatus.h"
 #include "stylemgr.h"
+#include "rendercapture.h"
 #include "gametype.h"
 #include "wwmemlog.h"
 #include "directinput.h"
@@ -447,8 +448,9 @@ public:
 						WideStringClass wide_str = TranslateDBClass::Get_String( str+1 );
 						backdropText2.Build_Sentence( wide_str );
 						// Scale
-						x *= Render2DClass::Get_Screen_Resolution().Right / 640.0f;
-						y *= Render2DClass::Get_Screen_Resolution().Bottom / 480.0f;
+						const RectClass area = StyleMgrClass::Get_Menu_Rect();
+						x = area.Left + x * area.Width() / 640.0f;
+						y = area.Top + y * area.Height() / 480.0f;
 						backdropText2.Set_Location( Vector2( WWMath::Trunc(x), WWMath::Trunc(y) ) );
 						backdropText2.Draw_Sentence( color );
 						color=0xFFFFFFFF;
@@ -470,8 +472,9 @@ public:
 						WideStringClass wide_str = TranslateDBClass::Get_String( str+1 );
 						backdropText.Build_Sentence( wide_str );
 						// Scale
-						x *= Render2DClass::Get_Screen_Resolution().Right / 640.0f;
-						y *= Render2DClass::Get_Screen_Resolution().Bottom / 480.0f;
+						const RectClass area = StyleMgrClass::Get_Menu_Rect();
+						x = area.Left + x * area.Width() / 640.0f;
+						y = area.Top + y * area.Height() / 480.0f;
 						backdropText.Set_Location( Vector2( WWMath::Trunc(x), WWMath::Trunc(y) ) );
 						backdropText.Draw_Sentence( color );
 						color=0xFFFFFFFF;
@@ -487,7 +490,7 @@ public:
 				float w;
 				::sscanf( desc, "%f,", &w );
 				// Scale
-				w *= Render2DClass::Get_Screen_Resolution().Right / 640.0f;
+				w *= StyleMgrClass::Get_Menu_Rect().Width() / 640.0f;
 				backdropText2.Set_Wrapping_Width( w );
 			}
 
@@ -498,7 +501,7 @@ public:
 				float w;
 				::sscanf( desc, "%f,", &w );
 				// Scale
-				w *= Render2DClass::Get_Screen_Resolution().Right / 640.0f;
+				w *= StyleMgrClass::Get_Menu_Rect().Width() / 640.0f;
 				backdropText.Set_Wrapping_Width( w );
 			}
 
@@ -516,8 +519,9 @@ public:
 						wide_str.Convert_From( str+1 );
 						backdropText.Build_Sentence( wide_str );
 						// Scale
-						x *= Render2DClass::Get_Screen_Resolution().Right / 640.0f;
-						y *= Render2DClass::Get_Screen_Resolution().Bottom / 480.0f;
+						const RectClass area = StyleMgrClass::Get_Menu_Rect();
+						x = area.Left + x * area.Width() / 640.0f;
+						y = area.Top + y * area.Height() / 480.0f;
 						backdropText.Set_Location( Vector2( WWMath::Trunc(x), WWMath::Trunc(y) ) );
 						backdropText.Draw_Sentence( color );
 						color=0xFFFFFFFF;
@@ -584,6 +588,7 @@ public:
 		backdrop.Render();
 		backdropText.Render();
 		backdropText2.Render();
+		RenderCaptureClass::Loading_Frame();
 
 		static int last_count = -1;
 		static int _last_percent_drawn = -1;
@@ -1297,8 +1302,10 @@ void 	CombatGameModeClass::Think()
 	}
 
 	MultiHUDClass::Think();
+	Render2DClass::Begin_UI_Scale();	// these place the score lists
 	cPlayerManager::Think();
 	cTeamManager::Think();
+	Render2DClass::End_UI_Scale();
 
 	if ( PendingCampaignContinue ) {
 		WWPROFILE( "Stuff 2" );
@@ -1434,8 +1441,10 @@ void 	CombatGameModeClass::Render()
 
 	MultiHUDClass::Render();
 	cBandwidthGraph::Render();
+	Render2DClass::Begin_UI_Scale();	// the score lists grow with the HUD
 	cPlayerManager::Render();
 	cTeamManager::Render();
+	Render2DClass::End_UI_Scale();
 	WWASSERT(PTheGameData != nullptr);
 	The_Game()->Render();
 	RadioCommandDisplayClass::Render ();

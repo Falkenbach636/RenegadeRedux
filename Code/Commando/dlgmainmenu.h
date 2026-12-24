@@ -93,6 +93,12 @@ public:
 	static MainMenuDialogClass *	Get_Current (void)	{ return _CurrentInstance; }
 
 	//
+	//	OpenW3D: true while the main menu is re-created below other menus: no transition then. It would never
+	// come to the front to finish, and its logo and text bars would stay in the picture behind them.
+	//
+	static void							Set_Underneath (bool onoff)	{ Underneath = onoff; }
+
+	//
 	//	Starts a Multiplayer Practice (skirmish) game on the given map (e.g. "C&C_Field.mix").
 	//	Used by the menu button and by the render capture harness.
 	//
@@ -119,6 +125,7 @@ private:
 	bool					IsStartingPractice;
 
 	static bool			Animated;
+	static bool			Underneath;
 
 	static MainMenuDialogClass *	_TheInstance;
 	static MainMenuDialogClass *	_CurrentInstance;

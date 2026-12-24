@@ -180,7 +180,7 @@ bool on_screen(vec2 p)
 // What a puddle mirrors; 'travelled': how far away that is.
 vec3 mirrored(vec3 origin, vec3 direction, float distance, out float travelled)
 {
-	mat4 vp = inverse(pc.inverse_vp);
+	mat4 vp = rt_vp;
 	travelled = 0.0;
 	rayQueryEXT ray;
 	rayQueryInitializeEXT(ray, scene, gl_RayFlagsCullBackFacingTrianglesEXT, RT_CASTS, origin, 0.01, direction, 400.0);
@@ -287,19 +287,16 @@ void main()
 		int index = -1;
 		bool found = false, own_body = false;
 		float flatness = normal.z;
-		rayQueryEXT query;
-		RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
-		RT_PROCEED(query)
-		if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
-			(grass || abs(rayQueryGetIntersectionTEXT(query, true) - distance) <= distance * 0.02 + 0.05)) {
-			index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+		RtSurface here = rt_surface(p);
+		if (here.found) {
+			index = rt_material_index(here.custom);
 			found = true;
 			if (index >= 0) {
 				RtMaterial m = rt_materials[index];
 				found = m.reflect != RT_REFLECT_WATER && (m.flags & RT_MATERIAL_VIEW_MODEL) == 0u;
-				uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
-				vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
-				mat3 turn = transpose(inverse(mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true))));
+				uvec3 tri = rt_triangle(m, here.primitive);
+				vec3 w = rt_weights(here.barycentrics);
+				mat3 turn = transpose(inverse(mat3(rt_to_world(m))));
 				vec3 n = normalize(turn * rt_object_normal(m, tri));
 				normal = dot(n, view_dir) > 0.0 && !grass ? -n : n;
 				normal = grass && normal.z < 0.0 ? -normal : normal;

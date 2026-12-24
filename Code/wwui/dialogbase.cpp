@@ -35,6 +35,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "dialogbase.h"
+#include "stylemgr.h"
+#include "localtext.h"
 #include "dialogcontrol.h"
 #include "buttonctrl.h"
 #include "dialogtext.h"
@@ -94,6 +96,8 @@ static WideStringClass TranslateDialogString(const unichar_t *text)
 			const unichar_t *translation = TRANSLATE_BY_DESC(ascii_string_id);
 			result.Erase(int(string_id - result.Peek_Buffer()), result.Get_Length());
 			result += translation;
+		} else {
+			result = Local_Text(text);	// OpenW3D: our own texts
 		}
 	}
 	return result;
@@ -141,7 +145,7 @@ DialogBaseClass::Start_Dialog (void)
 	//
 	//	Convert the dialog's width and height from dialog units to screen units
 	//
-	const RectClass &screen_rect	= Render2DClass::Get_Screen_Resolution ();
+	const RectClass screen_rect	= StyleMgrClass::Get_Menu_Rect ();	// OpenW3D: 4:3, centred
 	float dlg_screen_width				= WWMath::Trunc(((float)DialogResource_->cx / RES_SCREEN_WIDTH) * screen_rect.Width ());
 	float dlg_screen_height			= WWMath::Trunc(((float)DialogResource_->cy / RES_SCREEN_HEIGHT) * screen_rect.Height ());
 

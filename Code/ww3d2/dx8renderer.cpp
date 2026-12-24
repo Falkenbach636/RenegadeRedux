@@ -1854,10 +1854,16 @@ void DX8TextureCategoryClass::Render(void)
 				}
 				if (root != nullptr) {
 					DX8Wrapper::Set_Trace_Mode(RhiTraceMode::VIEW_MODEL);
+					if (DX8MeshRendererClass::ViewModelScaled) {
+						DX8Wrapper::Set_DX8_Render_State(D3DRS_NORMALIZENORMALS, TRUE);
+					}
 				}
 				renderer->Render(mesh->Get_Base_Vertex_Offset());
 				if (root != nullptr) {
 					DX8Wrapper::Set_Trace_Mode(RhiTraceMode::NORMAL);
+					if (DX8MeshRendererClass::ViewModelScaled) {
+						DX8Wrapper::Set_DX8_Render_State(D3DRS_NORMALIZENORMALS, FALSE);
+					}
 				}
 				DX8Wrapper::Set_Draw_Lighting(RhiDrawLighting::UNKNOWN);
 				DX8Wrapper::Set_Motion_Object(nullptr, nullptr);
@@ -1878,6 +1884,7 @@ void DX8TextureCategoryClass::Render(void)
 
 // The model held in first person, or nullptr.
 const RenderObjClass *DX8MeshRendererClass::ViewModel = nullptr;
+bool DX8MeshRendererClass::ViewModelScaled = false;
 
 DX8MeshRendererClass::DX8MeshRendererClass()
 	:

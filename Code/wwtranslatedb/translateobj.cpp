@@ -363,7 +363,87 @@ TDBObjClass::Get_String (void)
 	//
 	//	Lookup the translated string based on the current language
 	//
-	return Get_String (TranslateDBClass::Get_Current_Language ());
+	const uint32 lang_id = TranslateDBClass::Get_Current_Language ();
+	return Get_String (Has_Usable_Translation (lang_id) ? lang_id : uint32(TranslateDBClass::LANGID_ENGLISH));
+}
+
+
+///////////////////////////////////////////////////////////////////////
+//
+//	Is_Displayed (OpenW3D)
+//
+///////////////////////////////////////////////////////////////////////
+static bool
+Is_Note (const unichar_t *text)
+{
+	while (*text != 0 && *text <= U_CHAR(' ')) {
+		text ++;
+	}
+	return *text == 0 || (text[0] == U_CHAR('/') && text[1] == U_CHAR('/'));
+}
+
+bool
+TDBObjClass::Is_Displayed (void)
+{
+	return TranslatedStrings.Count () > 0 && !Is_Note (TranslatedStrings[TranslateDBClass::LANGID_ENGLISH]);
+}
+
+
+///////////////////////////////////////////////////////////////////////
+//
+//	Has_Usable_Translation (OpenW3D)
+//
+///////////////////////////////////////////////////////////////////////
+static unichar_t
+Next_Field (const unichar_t *&text)
+{
+	while (*text != 0) {
+		if (*text ++ != U_CHAR('%')) {
+			continue;
+		}
+		if (*text == U_CHAR('%')) {
+			text ++;
+			continue;
+		}
+		const unichar_t *type = text;
+		while (*type != 0 && ::u_strchr (U_CHAR("-+ #0123456789.*hlLwI"), *type) != nullptr) {
+			type ++;
+		}
+		if (*type != 0 && ::u_strchr (U_CHAR("sScCdiuxXofgeEG"), *type) != nullptr) {
+			text = type + 1;
+			return *type;
+		}
+	}
+	return 0;
+}
+
+bool
+TDBObjClass::Has_Usable_Translation (uint32 lang_id)
+{
+	if (lang_id == TranslateDBClass::LANGID_ENGLISH || TranslatedStrings.Count () <= 1) {
+		return true;		// a strings.tdb for a single language has one text each
+	}
+	if (lang_id >= uint32(TranslatedStrings.Count ())) {
+		return false;
+	}
+	const unichar_t *english = TranslatedStrings[TranslateDBClass::LANGID_ENGLISH];
+	const unichar_t *text = TranslatedStrings[lang_id];
+	if (Is_Note (english)) {
+		return true;
+	}
+	if (Is_Note (text) || ::u_strncmp (text, U_CHAR("!!! REMOVED"), 11) == 0 || ::u_strcmp (text, U_CHAR("No translation needed")) == 0) {
+		return false;
+	}
+	unichar_t field = Next_Field (english);
+	if (field == 0) {
+		return true;		// not a format string
+	}
+	for (; field != 0; field = Next_Field (english)) {
+		if (Next_Field (text) != field) {
+			return false;
+		}
+	}
+	return Next_Field (text) == 0;
 }
 
 

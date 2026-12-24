@@ -63,6 +63,7 @@ private:
 
 	std::vector<TextureInfoStruct> TextureInfos;
 	Render2DClass Renderer;
+	bool WidePicture;	// OpenW3D: a wide picture between black bars (the mission movies)
 	std::unique_ptr<SubTitleManagerClass> SubTitleManager;
 
 	void On_Frame(AVFrame *frame, int stream_idx, int stream_type);

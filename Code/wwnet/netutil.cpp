@@ -498,7 +498,8 @@ void cNetUtil::Create_Local_Address(struct sockaddr_in* p_local_address, uint16_
    std::memset(p_local_address, 0, sizeof(struct sockaddr_in));
 
 	p_local_address->sin_family			= AF_INET;
-	p_local_address->sin_addr.s_addr		= INADDR_ANY;
+	static const bool loopback = ::getenv("OPENW3D_NET_LOOPBACK") != nullptr;		// tests on one computer
+	p_local_address->sin_addr.s_addr		= loopback ? ::htonl(INADDR_LOOPBACK) : INADDR_ANY;
 	p_local_address->sin_port				= ::htons(port);
 }
 

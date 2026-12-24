@@ -54,6 +54,7 @@
 #include "ccamera.h"
 #include "effectrecycler.h"
 #include "timeddecophys.h"
+#include "traces.h"
 
 #define RECYCLE_EMITTERS	1
 
@@ -563,7 +564,9 @@ void	SurfaceEffectsManager::Apply_Effect
 		// also pass in the object that was hit so the decal is *only* applied to that
 		// object.  Otherwise, we use normal decal processing which collects the meshes
 		// that overlap the volume and applies the decal to all of them
-		if ((surface_type == SURFACE_TYPE_GLASS) || (surface_type == SURFACE_TYPE_GLASS_PERMEABLE)) {
+		if (Traces::Bullet_Hole( tm, new_name, size, hit_obj, surface_type )) {
+			// drawn by the renderer
+		} else if ((surface_type == SURFACE_TYPE_GLASS) || (surface_type == SURFACE_TYPE_GLASS_PERMEABLE)) {
 			PhysicsSceneClass::Get_Instance()->Create_Decal( tm, new_name, size, false, true, hit_obj );
 		} else {
 			PhysicsSceneClass::Get_Instance()->Create_Decal( tm, new_name, size );

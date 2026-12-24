@@ -612,8 +612,11 @@ void CameraClass::Update_Frustum(void) const
 
 	// Update the frustum
 	FrustumValid = true;
-	Frustum.Init(cam_mat,vpmin,vpmax,znear,zfar);
-	ViewSpaceFrustum.Init(Matrix3D(1),vpmin,vpmax,znear,zfar);
+	// (a mirrored view has minimum and maximum swapped; it sees the same volume)
+	const Vector2 vol_min(WWMath::Min(vpmin.X,vpmax.X),WWMath::Min(vpmin.Y,vpmax.Y));
+	const Vector2 vol_max(WWMath::Max(vpmin.X,vpmax.X),WWMath::Max(vpmin.Y,vpmax.Y));
+	Frustum.Init(cam_mat,vol_min,vol_max,znear,zfar);
+	ViewSpaceFrustum.Init(Matrix3D(1),vol_min,vol_max,znear,zfar);
 
 	// Update the OBB around the near clip rectangle
 	NearClipBBox.Center = cam_mat * Vector3(0,0,znear);

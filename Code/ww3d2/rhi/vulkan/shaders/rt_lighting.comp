@@ -14,7 +14,7 @@
 // Renegade's level geometry is prelit: its baked lighting already has the shadows of static geometry,
 // but nothing moving casts into it. Characters and vehicles are lit at run time and never get shadows.
 // So per pixel:
-//   - the surface is found with a primary ray (its instance says how it is lit);
+//   - the surface is looked up (rt_surface.comp; its instance says how it is lit);
 //   - shadow rays go towards the sun disc. Dynamically lit surfaces test every caster, but only when the
 //     engine lit them with the sun. Prelit surfaces (mode 1) only get shadows of dynamic casters, and only
 //     where no static geometry blocks the sun (there the baked lighting already is the shadow). Mode 2
@@ -113,7 +113,7 @@ bool occluded(vec3 origin, vec3 direction, uint mask)
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	if (p.x >= int(pc.render.x) || p.y >= int(pc.render.y)) {
 		return;
 	}
@@ -150,6 +150,28 @@ void main()
 		return;
 	}
 
+	// Which surface is this, and how is it lit?
+	RtSurface here = rt_surface(p);
+	int custom = here.custom;
+	bool found = here.found;
+	float sun_ratio = 0.0;
+	{
+		int material_index = rt_material_index(custom);
+		if (found && material_index >= 0) {
+			found = (rt_materials[material_index].flags & RT_MATERIAL_CONTAINS_EYE) == 0u;
+			sun_ratio = rt_materials[material_index].sun_ratio;
+			// Level relighting computes this pixel's light (shadows included): no mask here.
+			if (rt_sun_color.w > 0.0 && (rt_materials[material_index].flags & RT_MATERIAL_RELIGHT) != 0u &&
+				(rt_materials[material_index].flags & RT_MATERIAL_COLOR) != 0u && pc.params.y < 0.5) {
+				found = false;
+			}
+		}
+	}
+	if (!found) {
+		imageStore(result, p, vec4(0.0, 1.0, distance, 0.0));
+		return;
+	}
+
 	// Geometric normal from the depth buffer, facing the camera.
 	vec3 dx = neighbour(p, ivec2(1, 0), world, depth);
 	vec3 dy = neighbour(p, ivec2(0, 1), world, depth);
@@ -163,33 +185,6 @@ void main()
 		normal = -normal;
 	}
 
-	// Primary ray: which surface is this, and how is it lit?
-	int custom = 0;
-	bool found = false;
-	float sun_ratio = 0.0;
-	{
-		rayQueryEXT query;
-		RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
-		RT_PROCEED(query)
-		if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-			float t = grass ? distance : rayQueryGetIntersectionTEXT(query, true);
-			if (abs(t - distance) <= distance * 0.02 + 0.05) {
-				custom = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
-				int material_index = rt_material_index(custom);
-				found = material_index < 0 || (rt_materials[material_index].flags & RT_MATERIAL_CONTAINS_EYE) == 0u;
-				sun_ratio = material_index >= 0 ? rt_materials[material_index].sun_ratio : 0.0;
-				// Level relighting computes this pixel's light (shadows included): no mask here.
-				if (rt_sun_color.w > 0.0 && material_index >= 0 && (rt_materials[material_index].flags & RT_MATERIAL_RELIGHT) != 0u &&
-					(rt_materials[material_index].flags & RT_MATERIAL_COLOR) != 0u && pc.params.y < 0.5) {
-					found = false;
-				}
-			}
-		}
-	}
-	if (!found) {
-		imageStore(result, p, vec4(0.0, 1.0, distance, 0.0));
-		return;
-	}
 	bool dynamic_lit = (custom & CUSTOM_DYNAMIC) != 0;
 	int own_material = rt_material_index(custom);
 	uint casters = own_material >= 0 && (rt_materials[own_material].flags & RT_MATERIAL_VIEW_MODEL) != 0u ? RT_CASTS & ~4u : RT_CASTS;

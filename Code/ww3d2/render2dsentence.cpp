@@ -312,7 +312,7 @@ Render2DSentenceClass::Get_Text_Extents (const unichar_t *text)
 		}
 	}
 
-	return extent;
+	return extent * Render2DClass::Get_UI_Text_Scale ();	// OpenW3D: HUD text
 }
 
 
@@ -362,7 +362,7 @@ Render2DSentenceClass::Find_Row_Start( const unichar_t * text, int row_index )
 			//
 			//	Did the word extend past the wrap width?
 			//
-			if ((x_pos + word_width) >= WrapWidth) {
+			if ((x_pos + word_width) >= WrapWidth / Render2DClass::Get_UI_Text_Scale ()) {
 				is_wrapped = true;
 			}
 
@@ -438,7 +438,7 @@ Render2DSentenceClass::Get_Formatted_Text_Extents (const unichar_t *text, int *r
 			//
 			//	Did the word extend past the wrap width?
 			//
-			if ((x_pos + word_width) >= WrapWidth) {
+			if ((x_pos + word_width) >= WrapWidth / Render2DClass::Get_UI_Text_Scale ()) {
 				is_wrapped = true;
 			}
 
@@ -475,7 +475,7 @@ Render2DSentenceClass::Get_Formatted_Text_Extents (const unichar_t *text, int *r
 		(*row_count) = row_counter + 1;
 	}
 
-	return extent;
+	return extent * Render2DClass::Get_UI_Text_Scale ();	// OpenW3D: HUD text
 }
 
 
@@ -673,6 +673,7 @@ Render2DSentenceClass::Draw_Sentence (uint32 color)
 		//	Add a quad that contains this sentence chunk
 		//
 		RectClass screen_rect	= data.ScreenRect;
+		screen_rect.Scale (Render2DClass::Get_UI_Text_Scale ());	// OpenW3D: HUD text
 		screen_rect					+= Location;
 		RectClass uv_rect			= data.UVRect;
 
@@ -964,7 +965,7 @@ Render2DSentenceClass::Build_Sentence (const unichar_t *text)
 					//
 					//	Should we wrap the next word?
 					//
-					if ((Cursor.X + word_width) >= WrapWidth) {
+					if ((Cursor.X + word_width) >= WrapWidth / Render2DClass::Get_UI_Text_Scale ()) {
 						Cursor.X = 0;
 						Cursor.Y += char_height;
 					}

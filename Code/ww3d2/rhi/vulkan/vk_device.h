@@ -449,7 +449,9 @@ private:
 		D3DMATRIX Current;
 		D3DMATRIX Previous;
 		uint32_t Frame = 0;
+		bool Moved = false;		// ever (traces)
 	};
+	bool MotionHasMoved = false;
 	std::unordered_map<const void *, MotionObjectState> MotionObjects;
 	uint32_t MotionFrame = 2;
 	uint32_t MotionLogged = 0;
@@ -524,7 +526,8 @@ private:
 		RtBuffer Materials;		// RtMaterial per instance (set 1, binding 0)
 		RtBuffer Lights;			// header + RtLight per local light (set 1, binding 2)
 		RtBuffer LightGrid;		// RtLightGrid (set 1, binding 3)
-		RtBuffer Stats;			// relighting exposure sums (set 1, binding 4), read back when the slot comes round
+		RtBuffer Stats;			// relighting exposure sums (set 1, binding 4)
+		RtBuffer StatsRead;		// a copy of them for the CPU, read when the slot comes round
 		RtBuffer Smoke;			// volumetric smoke particles (rt_smoke.comp, by device address)
 		VkDescriptorSet MaterialSet = VK_NULL_HANDLE;
 		bool TlasBuilt = false;	// the TLAS holds a scene (lit particles read it until the next rebuild)
@@ -573,7 +576,7 @@ private:
 	GpuImage RtRelight[2];			// render res, RGBA16F: rgb light (FFP units), a view distance (-1: not relit)
 	GpuImage RtRelightBaked;		// render res, RGBA16F: rgb baked light (vertex colour)
 	float RtRelightStrength = 0.0f;	// OPENW3D_RT_RELIGHT: 0 off, 1 full replacement of the bake
-	int RtRelightSamples = 4;		// OPENW3D_RT_RELIGHT_SAMPLES: bounce rays per pixel
+	int RtRelightSamples = 4;		// OPENW3D_RT_RELIGHT_SAMPLES: bounce rays per pixel (2 with a temporal upscaler)
 	float RtRelightBump = 8.0f;		// OPENW3D_RT_RELIGHT_BUMP: surface detail from the textures (0 off)
 	int RtRelightDebug = 0;			// OPENW3D_RT_RELIGHT_DEBUG: 1 light, 2 new / baked ratio
 	float SunColor[3] = { 1.0f, 1.0f, 1.0f };	// SetSunColor
@@ -583,6 +586,7 @@ private:
 	float VolumetricDensity = 0.0f;		// extinction per metre (from the level's fog each frame)
 	float VolumetricStrength = 2.0f;	// OPENW3D_VOLUMETRIC_STRENGTH
 	uint32_t VolumetricFogColor = 0;
+	int VolumetricFogQuality = 2;	// 1 low, 2 medium, 3 high
 	float VolumetricMaxDistance = 300.0f;
 	float RtFogStart = 0.0f, RtFogEnd = 0.0f;	// this frame's world fog range
 	bool Create_Volumetric_Pipeline(void);
@@ -810,6 +814,22 @@ private:
 	void Grass_Add_Cover(const GrassDraw &draw);
 	void Grass_Store(GrassPatch &patch, std::vector<GrassTuft> &tufts, uint32_t random);
 	void Grass_Plant(GrassPatch &patch, const GrassDraw &draw, const std::vector<const GrassDraw *> &later);
+	void Grass_Draw(void);
+
+	// Traces: tracks, footprints, scorch marks, bullet holes (vk_traces.cpp; the "Bump maps" option, OPENW3D_TRACES).
+	bool HasTraces(void) const override { return TracesOn; }
+	int AddTrace(const RhiTrace &trace, int id) override;
+	bool TracesOn = false;
+	struct TracesState;
+	TracesState *TraceData = nullptr;
+	void Create_Traces(void);
+	void Destroy_Traces(void);
+	void Traces_Clear(void);
+	void Traces_Draw(void);
+	void Traces_Trample_Upload(void);
+	GpuImage *Traces_Trample(void);		// grass pressed flat by tracks and feet (grass.vert); nullptr: none
+	VkPipeline Trace_Pipeline(bool embers);
+
 	VkPipeline Grass_Pipeline(int kind);		// 0 grass, 1 tiberium, 2 its mist
 	// Dynamic lights (vk_dynlight.cpp, --dynamic-lights / OPENW3D_DYNAMIC_LIGHTS): muzzle flashes, explosions.
 	VkPipeline RtDynLightPipeline = VK_NULL_HANDLE;
@@ -915,6 +935,9 @@ private:
 	bool RtReflectionsInFrame = false;
 	uint32_t RtFogColor = 0;		// D3DCOLOR of this frame's world fog (reflection misses with no sky on screen)
 	bool RtFogValid = false;
+	void Rt_Mark(VkCommandBuffer cmd, const char *name, bool step = false);	// OPENW3D_RT_PROFILE (vk_profile.cpp)
+	VkQueryPool RtMarkPool = VK_NULL_HANDLE;
+	std::vector<const char *> RtMarks[FRAME_COUNT];
 	VkQueryPool RtQueryPool = VK_NULL_HANDLE;	// GPU timestamps around the RT work, 2 per frame slot
 	bool RtQueryWritten[FRAME_COUNT] = {};
 	float RtTimestampPeriod = 1.0f;		// ns per tick
@@ -951,6 +974,25 @@ private:
 	bool RtReservoirValid = false;
 	void Rt_Build_Light_Grid(void);
 	std::vector<uint64_t> RtTransientKeys;
+	// The surface each pixel shows and the tiles with work for each pass (vk_surface.cpp, rt_surface.comp)
+	enum RtTileList { RT_TILES_LIGHT, RT_TILES_GI, RT_TILES_REFLECT, RT_TILES_WATER, RT_TILE_LISTS };	// rt_tiles.glsl
+	GpuImage RtSurface;				// render res, RGBA32UI
+	RtBuffer RtTiles;				// indirect dispatches, tiles
+	uint32_t RtTilesRoom = 0;		// tiles per list
+	bool SceneStorage = false;		// SceneColor was made with storage usage
+	VkPipeline RtSurfacePipeline = VK_NULL_HANDLE, RtGiTilesPipeline = VK_NULL_HANDLE, RtCompositeInPlace = VK_NULL_HANDLE,
+		RtGiApplyInPlace = VK_NULL_HANDLE, RtRelightApplyInPlace = VK_NULL_HANDLE, RtReflectTilesPipeline = VK_NULL_HANDLE, RtWaterTilesPipeline = VK_NULL_HANDLE,
+		RtDynLightInPlace = VK_NULL_HANDLE, RtCopyReflectTiles = VK_NULL_HANDLE, RtCopyWaterTiles = VK_NULL_HANDLE;
+	bool Create_Surface_Pipelines(void);
+	void Destroy_Surface_Pipelines(void);
+	bool Rt_Ensure_Surface(void);
+	bool Rt_In_Place(void) const;
+	bool Rt_Surface_Pass(VkCommandBuffer cmd);
+	void Rt_Dispatch_And_Copy(VkCommandBuffer cmd, VkPipeline whole, VkPipeline tiles, VkPipeline copy, const RtPassConstants &constants, int list, bool all);
+	struct GeometryName { uint64_t Key = 0; uint32_t LastFrame = 0; };	// vk_geometry.cpp
+	std::unordered_map<uint64_t, GeometryName> GeometryNames;			// per buffer version and range: the hash of its contents
+	uint64_t Geometry_Key(size_t vertex_begin, UINT num_vertices, UINT min_index, UINT start_index, UINT index_count);
+	void Forget_Old_Geometry(void);
 	struct RtPersistentInstance
 	{
 		RtInstanceRecord Record;
@@ -980,7 +1022,7 @@ private:
 	void Rt_Relight_Passes(VkCommandBuffer cmd);
 	void Rt_Forget_Dead_Views(void);
 	bool Rt_Ensure_Image(GpuImage &image);
-	void Rt_Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, const void *constants, GpuImage &output, GpuImage &input_a, GpuImage &input_b, GpuImage *extra = nullptr);
+	void Rt_Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, const void *constants, GpuImage &output, GpuImage &input_a, GpuImage &input_b, GpuImage *extra = nullptr, int tiles = -1);
 	bool Rt_Constants(RtPassConstants &constants);
 	void Rt_Write_Materials(std::vector<RtInstanceRecord> &records, std::vector<uint32_t> &material_of_record);
 	GpuImage ObjectMotion;			// render res, RGBA16F (rgb world delta, a = written)

@@ -1,4 +1,8 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define RT_TILES_ACCESS readonly
+#include "rt_tiles.glsl"
 
 // One a-trous pass over the RT lighting mask (rt_lighting.comp): a 5x5 B3-spline kernel with holes
 // ('step' pixels apart; passes use 1, 2, 4, ...), weighted so that only samples on the same surface mix:
@@ -26,7 +30,7 @@ const float KERNEL[3] = float[3](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
 
 void main()
 {
-	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 p = rt_pixel();
 	ivec2 size = ivec2(pc.render.xy);
 	if (p.x >= size.x || p.y >= size.y) {
 		return;

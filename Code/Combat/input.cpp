@@ -625,6 +625,7 @@ public:
 float	Input::Sliders[ NUM_SLIDERS ];
 bool	Input::ConsoleMode = false;
 bool	Input::IgnoreUserInput = false;
+float	Input::TestValue[ INPUT_FUNCTION_COUNT ];
 bool	Input::MenuMode = false;
 int	Input::Queue[ Input::QUEUE_MAX ];
 int	Input::QueueHead;
@@ -860,6 +861,9 @@ void	Input::Update( void )
 		MousePendingX = 0;
 		MousePendingY = 0;
 		memset( FunctionValue, 0, sizeof( FunctionValue ) );
+		if (GameInFocus) {
+			memcpy( FunctionValue, TestValue, sizeof( FunctionValue ) );
+		}
 		return;
 	}
 

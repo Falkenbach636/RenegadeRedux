@@ -34,6 +34,7 @@
  * Functions:                                                                                  *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 #include "WWAudio.h"
+#include "Threads.h"
 #include "AudibleSound.h"
 #include "ini.h"
 #include "LogicalSound.h"
@@ -494,6 +495,7 @@ WWAudioClass::On_Frame_Update (unsigned int milliseconds)
 	// Free any sounds we completed last frame
 	//
 	Free_Completed_Sounds ();
+	WWAudioThreadsClass::Release_Expired_Objects ();	// OpenW3D: was a thread
 
 	//
 	// Calculate the time in ms since the last frame

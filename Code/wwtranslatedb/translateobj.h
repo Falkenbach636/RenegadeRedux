@@ -104,6 +104,14 @@ public:
 	//
 	virtual const WideStringClass &	Get_String (uint32 lang_id);
 	virtual const WideStringClass &	Get_String (void);
+
+	//
+	//	OpenW3D: texts starting with // are notes that are never shown. A translation is usable if it is there,
+	// is not such a note or a "removed" mark, and has the same printf fields as the English text; otherwise
+	// Get_String () gives the English text.
+	//
+	bool									Is_Displayed (void);
+	bool									Has_Usable_Translation (uint32 lang_id);
 	virtual const StringClass &		Get_English_String (void)			{ return EnglishString; }
 	virtual uint32							Get_ID (void)							{ return ID; }
 	virtual const StringClass &		Get_ID_Desc (void)					{ return IDDesc; }

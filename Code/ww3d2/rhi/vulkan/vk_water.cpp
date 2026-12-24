@@ -531,9 +531,7 @@ void Device::Rt_Water_Pass(VkCommandBuffer cmd)
 	constants.params[1] = WaterClarity;
 	memcpy(&constants.params[2], &RtFogColor, 4);		// raw D3DCOLOR bits
 	constants.params[3] = RtFogValid ? 1.0f : 0.0f;
-	Rt_Dispatch(cmd, RtWaterPipeline, &constants, RtOutput, SceneColor, SceneColor);
-	Copy_Image(cmd, RtOutput, SceneColor);
-	Barrier_All(cmd);
+	Rt_Dispatch_And_Copy(cmd, RtWaterPipeline, RtWaterTilesPipeline, RtCopyWaterTiles, constants, RT_TILES_WATER, false);
 }
 
 } // namespace vkrhi

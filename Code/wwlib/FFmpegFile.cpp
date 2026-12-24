@@ -156,6 +156,8 @@ bool FFmpegFile::Open(const char *file, FileFactoryClass *fact)
 	Close();
 #ifdef WWDEBUG
 	av_log_set_level(AV_LOG_INFO);
+#else
+	av_log_set_level(AV_LOG_FATAL);	// started from a console, the many notes about MP3 files held the game up for up to 1.5 s
 #endif
 
 // This is required for FFmpeg older than 4.0 -> deprecated afterwards though

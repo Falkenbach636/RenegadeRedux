@@ -70,7 +70,7 @@ class WWAudioThreadsClass
 		//
 		//	Delayed release mechanism
 		//
-		static HANDLE		Create_Delayed_Release_Thread (LPVOID param = nullptr);
+		static void			Release_Expired_Objects (void);		// OpenW3D: once per frame, on the main thread
 		static void			End_Delayed_Release_Thread (unsigned timeout = 20000);
 		static void			Add_Delayed_Release_Object (RefCountClass *object, unsigned delay = 2000);
 		static void			Flush_Delayed_Release_Objects (void);
@@ -80,7 +80,6 @@ class WWAudioThreadsClass
 		//////////////////////////////////////////////////////////////////////
 		//	Private methods
 		//////////////////////////////////////////////////////////////////////
-		static void	Delayed_Release_Thread_Proc (LPVOID param);
 
 		//////////////////////////////////////////////////////////////////////
 		//	Private data types
@@ -100,8 +99,6 @@ class WWAudioThreadsClass
 		//////////////////////////////////////////////////////////////////////
 		//	Private member data
 		//////////////////////////////////////////////////////////////////////
-		static HANDLE						m_hDelayedReleaseThread;
-		static HANDLE						m_hDelayedReleaseEvent;
 		static CriticalSectionClass	m_CriticalSection;
 		static DELAYED_RELEASE_INFO *	m_ReleaseListHead;
 		static CriticalSectionClass	m_ListMutex;

@@ -71,7 +71,12 @@ void Device::Rt_Dynamic_Light_Pass(VkCommandBuffer cmd)
 	Init_Layout(cmd, RtOutput);
 	constants.params[0] = DynamicLightStrength;
 	constants.eye[3] = Temporal_Active() ? float(RtFrameCounter & 1023) : 0.0f;
-	Rt_Dispatch(cmd, RtDynLightPipeline, &constants, RtOutput, SceneColor, Rocks != nullptr && Object_Motion_Attached() ? ObjectMotion : DummyTexture);
+	GpuImage &relief = Rocks != nullptr && Object_Motion_Attached() ? ObjectMotion : DummyTexture;
+	if (Rt_In_Place()) {
+		Rt_Dispatch(cmd, RtDynLightInPlace, &constants, SceneColor, SceneColor, relief);
+		return;
+	}
+	Rt_Dispatch(cmd, RtDynLightPipeline, &constants, RtOutput, SceneColor, relief);
 	Copy_Image(cmd, RtOutput, SceneColor);
 	Barrier_All(cmd);
 }

@@ -133,6 +133,14 @@ void 	SniperHUDClass::Shutdown( void )
 }
 
 
+// The scope was laid out in thousandths of a 4:3 screen. It keeps that shape (the view is round)
+// in the middle of the screen; the black sides fill the rest.
+static	Vector2	Scope_Scale( void )
+{
+	const float height = Render2DClass::Get_Screen_Resolution().Height();
+	return Vector2( height * 4.0f / 3.0f, height ) * 0.001f;
+}
+
 void  SniperHUDClass::Build_Base( void )
 {
 	if ( _Sniper2DBaseRenderer == nullptr ) {
@@ -149,7 +157,8 @@ void  SniperHUDClass::Build_Base( void )
 
 	Vector2	screen_size = Render2DClass::Get_Screen_Resolution().Lower_Right();
 	Vector2	screen_center = screen_size * 0.5f;
-	Vector2	screen_scale = screen_size * 0.001f;
+	Vector2	screen_scale = Scope_Scale();
+	const float origin_x = screen_center.X - 500.0f * screen_scale.X;
 
 	// Set tint color
 	int tint = 0xFF0000FF;	// Blue
@@ -158,6 +167,7 @@ void  SniperHUDClass::Build_Base( void )
 	// Draw the center view
 	draw.Set( SNIPER_VIEW_UL, SNIPER_VIEW_LR );
 	draw.Scale( screen_scale );
+	draw += Vector2( origin_x, 0 );
 	_Sniper2DBaseRenderer->Add_Quad( draw, uv, tint );
 
 	// Draw the black sides
@@ -208,15 +218,15 @@ void  SniperHUDClass::Build_Base( void )
 	// Draw the bottom line 3
 	float y;
 	float left = screen_center.X + 3;
-	float right = BOTTOM_LINE_3.X * screen_scale.X;
+	float right = origin_x + BOTTOM_LINE_3.X * screen_scale.X;
 	float step = BOTTOM_LINE_3.Y * screen_scale.Y;
 	for ( y = bottom_line_2.Y; y < bottom_line_1.Y; y += step ) {
 		_Sniper2DBaseRenderer->Add_Line( Vector2(left,y), Vector2(right,y), 1, blackuv );
 	}
 
 	// Draw the left lines
-	left = LEFT_LINE_UL.X * screen_scale.X;
-	right = LEFT_LINE_LR.X * screen_scale.X;
+	left = origin_x + LEFT_LINE_UL.X * screen_scale.X;
+	right = origin_x + LEFT_LINE_LR.X * screen_scale.X;
 	for ( y = screen_center.Y; y < LEFT_LINE_UL.Y * screen_scale.Y; y += LEFT_LINE_LR.Y * screen_scale.Y ) {
 		float flip = screen_size.Y - y;
 		_Sniper2DBaseRenderer->Add_Line(	Vector2( left, y ), Vector2( right,y ), 1, blackuv );
@@ -243,7 +253,7 @@ void  SniperHUDClass::Build_Base( void )
 	_Sniper2DBaseRenderer->Add_Line( Vector2(center_line.X,screen_center.Y), Vector2(center_line.Y,screen_center.Y), 3, blackuv );
 
 	// Draw the left line
-	_Sniper2DBaseRenderer->Add_Line( Vector2(0, screen_center.Y), Vector2(LEFT_LINE_2.X*screen_scale.X,screen_center.Y), 1, blackuv );
+	_Sniper2DBaseRenderer->Add_Line( Vector2(0, screen_center.Y), Vector2(origin_x + LEFT_LINE_2.X*screen_scale.X,screen_center.Y), 1, blackuv );
 }
 
 
@@ -261,7 +271,7 @@ void 	SniperHUDClass::Update( void )
 	_Sniper2DRenderer->Reset();
 
 	Vector2	screen_size = Render2DClass::Get_Screen_Resolution().Lower_Right();
-	Vector2	screen_scale = screen_size * 0.001f;
+	Vector2	screen_scale = Scope_Scale();
 
 	// Set tint color
 	int tint = 0xFF0000FF;	// Blue
@@ -276,6 +286,7 @@ void 	SniperHUDClass::Update( void )
 	float zoom_ratio = COMBAT_CAMERA->Get_Sniper_Zoom();
 	Vector2 pos = ((ZOOM_OFFSET_BOTTOM - ZOOM_OFFSET_TOP) * zoom_ratio) + ZOOM_OFFSET_TOP;
 	pos.Scale( screen_scale );
+	pos.X += screen_size.X * 0.5f - 500.0f * screen_scale.X;
 	draw += pos - draw.Center();
 	_Sniper2DRenderer->Add_Quad( draw, uv, tint );
 

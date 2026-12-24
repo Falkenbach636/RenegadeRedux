@@ -90,14 +90,25 @@ void	ReferencerClass::On_Post_Load(void)
 }
 
 
+std::recursive_mutex & ReferencerClass::List_Mutex(void)
+{
+	static std::recursive_mutex & mutex = *new std::recursive_mutex;		// never destroyed: global references go last
+	return mutex;
+}
+
+
 const ReferencerClass & ReferencerClass::operator = ( const ScriptableGameObj * reference_target )
 {
+	std::lock_guard<std::recursive_mutex> lock( List_Mutex() );
 	if ( ReferenceTarget != nullptr ) {		// if I currently have a target
 
 		ReferencerClass *referencer = ReferenceTarget->ReferencerListHead;
 		WWASSERT( referencer );
 
-		if ( referencer == this ) {	// if I'm the first in the list, fix the head
+		if ( referencer == nullptr ) {	// not in the list: nothing to take out
+			TargetReferencerListNext = nullptr;
+			ReferenceTarget = nullptr;
+		} else if ( referencer == this ) {	// if I'm the first in the list, fix the head
 			ReferenceTarget->ReferencerListHead = TargetReferencerListNext;
 			TargetReferencerListNext = nullptr;
 			ReferenceTarget = nullptr;
@@ -112,6 +123,10 @@ const ReferencerClass & ReferencerClass::operator = ( const ScriptableGameObj * 
 				} else {
 					referencer = referencer->TargetReferencerListNext;
 					WWASSERT( referencer != nullptr );
+					if ( referencer == nullptr ) {	// not in the list
+						TargetReferencerListNext = nullptr;
+						ReferenceTarget = nullptr;
+					}
 				}
 			}
 		}

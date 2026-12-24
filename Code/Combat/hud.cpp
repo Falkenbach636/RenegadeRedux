@@ -346,8 +346,27 @@ static	void	Powerup_Shutdown( void )
 	RightPowerupIconList.Delete_All();
 }
 
+namespace {
+	// The HUD lays itself out in pixels; with a UI scale it works in a smaller virtual screen.
+	struct HudScaleScope {
+		HudScaleScope( void ) : WasActive( Render2DClass::Is_UI_Scale_Active() )	{ Render2DClass::Begin_UI_Scale(); }
+		~HudScaleScope( void )	{ if ( !WasActive ) Render2DClass::End_UI_Scale(); }
+		bool	WasActive;
+	};
+}
+
+// Where the short displays beside the reticle go (ammunition right, health left): a third of the screen height
+// away from it, which is where the original has them at 4:3.
+static	Vector2	Beside_Reticle( float side )
+{
+	const RectClass & screen = Render2DClass::Get_Screen_Resolution();
+	const Vector2 reticle = COMBAT_CAMERA->Get_Camera_Target_2D_Offset();
+	return screen.Center() + Vector2( reticle.X * screen.Width() * 0.5f + side * screen.Height() / 3.0f, reticle.Y * screen.Height() * -0.5f );
+}
+
 static	void	Powerup_Add( const unichar_t * name, int number, const char * texture_name, const RectClass & uv, const Vector2 & offset, bool right_list = true )
 {
+	HudScaleScope scale_scope;		// called from the game, outside the HUD's own update
 	PowerupIconStruct * data = new PowerupIconStruct();
 	data->Renderer = new Render2DClass();
 	StringClass new_name(true);
@@ -436,9 +455,9 @@ static	void	Powerup_Update( void )
 	}
 
  	RectClass box( POWERUP_BOX_UV_UL, POWERUP_BOX_UV_LR );
-	Vector2 start = Render2DClass::Get_Screen_Resolution().Lower_Right() - Vector2( POWERUP_BOX_BASE );
+	Vector2 start = Render2DClass::Get_HUD_Rect().Lower_Right() - Vector2( POWERUP_BOX_BASE );
 	box += start - box.Lower_Left();
-	box -= Vector2( box.Left - 6, +75 );
+	box -= Vector2( box.Left - 6 - Render2DClass::Get_HUD_Rect().Left, +75 );
 
 	int i;
 	for ( i = 0; i < MAX_ICONS && i < LeftPowerupIconList.Count(); i++ ) {
@@ -494,7 +513,7 @@ static	void	Powerup_Update( void )
 
 	// Setup box for right
  	box = RectClass( POWERUP_BOX_UV_UL, POWERUP_BOX_UV_LR );
-	start = Render2DClass::Get_Screen_Resolution().Lower_Right() - Vector2( POWERUP_BOX_BASE );
+	start = Render2DClass::Get_HUD_Rect().Lower_Right() - Vector2( POWERUP_BOX_BASE );
 	box += start - box.Lower_Left();
 
 	for ( i = 0; i < MAX_ICONS && i < RightPowerupIconList.Count(); i++ ) {
@@ -522,8 +541,8 @@ static	void	Powerup_Update( void )
 		PowerupTextRenderer->Build_Sentence( RightPowerupIconList[i]->Name );
 		float left_edge = draw_box.Left + 1;
 		Vector2 extents = PowerupTextRenderer->Get_Text_Extents( RightPowerupIconList[i]->Name );
-		if ( left_edge + extents.X + 1> Render2DClass::Get_Screen_Resolution().Right ) {
-			left_edge = Render2DClass::Get_Screen_Resolution().Right - extents.X - 1;
+		if ( left_edge + extents.X + 1> Render2DClass::Get_HUD_Rect().Right ) {
+			left_edge = Render2DClass::Get_HUD_Rect().Right - extents.X - 1;
 		}
 		PowerupTextRenderer->Set_Location( Vector2( left_edge, draw_box.Top + POWERUP_BOX_HEIGHT - 15 ) );
 		PowerupTextRenderer->Draw_Sentence( white );
@@ -706,7 +725,7 @@ static	void	Weapon_Init( void )
 	RectClass box_uv( WEAPON_BOX_UV_UL, WEAPON_BOX_UV_LR );
 	RectClass draw_box = box_uv;
 	box_uv.Scale( Vector2( 1.0f/256.0f, 1.0f/256.0f ) );
-	draw_box += Render2DClass::Get_Screen_Resolution().Lower_Right() - Vector2( WEAPON_OFFSET ) - draw_box.Upper_Left();
+	draw_box += Render2DClass::Get_HUD_Rect().Lower_Right() - Vector2( WEAPON_OFFSET ) - draw_box.Upper_Left();
 	WeaponBoxRenderer->Add_Quad( draw_box, box_uv );
 	WeaponBase = draw_box.Upper_Left();
 
@@ -820,8 +839,7 @@ static	void	Weapon_Update( void )
 		if ( CenterClipCountTimer > 0 ) {
 			// Also draw the above at the center
 
-			Vector2	center_clip_count_offset = Render2DClass::Get_Screen_Resolution().Center();
-			center_clip_count_offset.X *= 1.5;
+			Vector2	center_clip_count_offset = Beside_Reticle( 1.0f );
 
 			float fade = WWMath::Clamp( CenterClipCountTimer, 0, 1 );
 
@@ -881,7 +899,7 @@ static	void	Weapon_Update( void )
 			WideStringClass name(COMBAT_STAR->Get_Vehicle()->Get_Vehicle_Name(),true);
 			WeaponNameRenderer->Build_Sentence( name );
 			Vector2 text_size = WeaponNameRenderer->Get_Text_Extents( name );
-			WeaponNameRenderer->Set_Location( Render2DClass::Get_Screen_Resolution().Lower_Right() - text_size );
+			WeaponNameRenderer->Set_Location( Render2DClass::Get_HUD_Rect().Lower_Right() - text_size );
 			WeaponNameRenderer->Draw_Sentence();
 
 		}
@@ -949,7 +967,7 @@ static	void	Weapon_Update( void )
 			name = TranslateDBClass::Get_String( def->IconNameID );
 			WeaponNameRenderer->Build_Sentence( name );
 			Vector2 text_size = WeaponNameRenderer->Get_Text_Extents( name ) + Vector2( 1, 0 );
-			WeaponNameRenderer->Set_Location( Render2DClass::Get_Screen_Resolution().Lower_Right() - text_size );
+			WeaponNameRenderer->Set_Location( Render2DClass::Get_HUD_Rect().Lower_Right() - text_size );
 			WeaponNameRenderer->Draw_Sentence();
 		}
 	}
@@ -1023,8 +1041,10 @@ static	void	Build_Weapon_Chart_Icons( void )
 
 	Clear_Weapon_Chart_Icons();
 
-	float screen_scale = Render2DClass::Get_Screen_Resolution().Width();
+	const RectClass hud_rect = Render2DClass::Get_HUD_Rect();
+	float screen_scale = hud_rect.Width();
 	Vector2	pos = WeaponChartBase * screen_scale;
+	pos.X += hud_rect.Left;
 
 	// For each column...
 	for ( int column = 1; column <= 10; column++ ) {
@@ -1347,6 +1367,14 @@ static	void	Damage_Update( void )
 	float DIAG_HEIGHT		=	DIAG_DAMAGE_SIZE.V/480.0f;
 	float DIAG_OFFSET_X		=	DIAG_DAMAGE_OFFSET.U/640.0f;
 	float DIAG_OFFSET_Y		=	DIAG_DAMAGE_OFFSET.V/480.0f;
+
+	// Keep the shape of the arcs on screens that are not 4:3
+	const float aspect_width = Render2DClass::Get_Aspect_Width();
+	HORIZ_WIDTH		*= aspect_width;
+	VERT_WIDTH		*= aspect_width;
+	OFFSET_X			*= aspect_width;
+	DIAG_WIDTH		*= aspect_width;
+	DIAG_OFFSET_X	*= aspect_width;
 #endif
 
 	Damage_Add_Indicator( 0,	-HORIZ_WIDTH/2,					-OFFSET_Y-HORIZ_HEIGHT/2,		HORIZ_WIDTH/2,					-OFFSET_Y+HORIZ_HEIGHT/2		);
@@ -1908,7 +1936,7 @@ static	void	Objective_Shutdown( void )
 static	void	Objective_Update( void )
 {
 	RectClass	pog_box( 0, 0, 64, 64 );
-	pog_box += Render2DClass::Get_Screen_Resolution().Upper_Right() - pog_box.Upper_Right();
+	pog_box += Render2DClass::Get_HUD_Rect().Upper_Right() - pog_box.Upper_Right();
 	pog_box += Vector2( -16, 8 );
 
 #define	POG_SPACING		Vector2( 10, 0 )
@@ -1975,7 +2003,7 @@ static	void	Objective_Update( void )
 				renderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
 				float	age = ObjectiveManager::Get_HUD_Objectives_Age( index );
 				if ( age < POG_FLY_TIME ) {
-					Vector2 offset = Render2DClass::Get_Screen_Resolution().Center() - Render2DClass::Get_Screen_Resolution().Upper_Right();
+					Vector2 offset = Render2DClass::Get_HUD_Rect().Center() - Render2DClass::Get_HUD_Rect().Upper_Right();
 					offset.X *= 0.75f;
 					float fly = WWMath::Clamp( (2.0f-(2.0f*age/POG_FLY_TIME)), 0, 1 );
 					offset *= fly;
@@ -1994,8 +2022,8 @@ static	void	Objective_Update( void )
 						star_box.Scale( fly );
 
 						Vector2	star_fly_start = Render2DClass::Get_Screen_Resolution().Center();
-						Vector2	star_fly_end = Render2DClass::Get_Screen_Resolution().Lower_Left();
-						star_fly_start.X *= 0.85f;
+						Vector2	star_fly_end = Render2DClass::Get_HUD_Rect().Lower_Left();
+						star_fly_start.X -= Render2DClass::Get_HUD_Rect().Width() * 0.075f;
 						star_fly_start.Y *= 1.175f;
 						star_fly_end.X += 40.0f;
 						star_fly_end.Y *= 0.8f;
@@ -2286,7 +2314,7 @@ static	void	Info_Init( void )
 	InfoShieldCountRenderer->Set_Coordinate_Range( Render2DClass::Get_Screen_Resolution() );
 	font->Release_Ref();
 
-	InfoBase = Render2DClass::Get_Screen_Resolution().Lower_Left() + Vector2( INFO_OFFSET );
+	InfoBase = Render2DClass::Get_HUD_Rect().Lower_Left() + Vector2( INFO_OFFSET );
 }
 
 static	void	Info_Shutdown( void )
@@ -2402,8 +2430,7 @@ static	void	Info_Update_Health_Shield( void )
 	if ( CenterHealthTimer > 0 ) {
 		// Also draw the above at the center
 
-		Vector2	health_center_offset = Render2DClass::Get_Screen_Resolution().Center();
-		health_center_offset.X *= 0.5;
+		Vector2	health_center_offset = Beside_Reticle( -1.0f );
 		health_center_offset.Y -= draw.Height() / 2;
 
 		health_center_offset -= HEALTH_CROSS_1_OFFSET;
@@ -2702,13 +2729,6 @@ static bool	Is_HUD_Displayed( void );
 /*
 **
 */
-namespace {
-	// The HUD lays itself out in pixels; with a UI scale it works in a smaller virtual screen.
-	struct HudScaleScope {
-		HudScaleScope( void )	{ Render2DClass::Begin_UI_Scale(); }
-		~HudScaleScope( void )	{ Render2DClass::End_UI_Scale(); }
-	};
-}
 
 void 	HUDClass::Init(bool render_available)
 {
@@ -2932,10 +2952,10 @@ void 	HUDClass::Think()
 		//
 		//	Plot the rectangle
 		//
-		const RectClass &screen_rect = Render2DClass::Get_Screen_Resolution();
+		const RectClass screen_rect = Render2DClass::Get_HUD_Rect();
 		RectClass status_bar_rect (0.4F, 0.95F, 0.6F, 0.98F);
-		status_bar_rect.Left		= WWMath::Trunc(status_bar_rect.Left * screen_rect.Width());
-		status_bar_rect.Right	= WWMath::Trunc(status_bar_rect.Right * screen_rect.Width());
+		status_bar_rect.Left		= WWMath::Trunc(screen_rect.Left + status_bar_rect.Left * screen_rect.Width());
+		status_bar_rect.Right	= WWMath::Trunc(screen_rect.Left + status_bar_rect.Right * screen_rect.Width());
 		status_bar_rect.Top		= WWMath::Trunc(status_bar_rect.Top * screen_rect.Height());
 		status_bar_rect.Bottom	= WWMath::Trunc(status_bar_rect.Bottom  * screen_rect.Height());
 		RenderImages[ACTION_STATUSBAR_RENDERER]->Add_Line( status_bar_rect.Upper_Left (), status_bar_rect.Upper_Right (), 1, 0xFFFFFFFF );
@@ -3011,8 +3031,9 @@ void 	HUDClass::Think()
 	}
 
 	Vector2 reticle_offset = COMBAT_CAMERA->Get_Camera_Target_2D_Offset();
+	const float reticle_width = RETICLE_WIDTH * Render2DClass::Get_Aspect_Width();	// round on every screen
 	RenderImages[RETICLE]->Reset();
-	RenderImages[RETICLE]->Add_Quad( RectClass( reticle_offset.X - RETICLE_WIDTH/2, reticle_offset.Y - RETICLE_HEIGHT/2, reticle_offset.X + RETICLE_WIDTH/2, reticle_offset.Y + RETICLE_HEIGHT/2 ), reticle_color);
+	RenderImages[RETICLE]->Add_Quad( RectClass( reticle_offset.X - reticle_width/2, reticle_offset.Y - RETICLE_HEIGHT/2, reticle_offset.X + reticle_width/2, reticle_offset.Y + RETICLE_HEIGHT/2 ), reticle_color);
 
 	//RenderImages[RETICLE]->Set_Hidden( false );
 	//TSS092401
@@ -3030,7 +3051,7 @@ void 	HUDClass::Think()
 		COMBAT_CAMERA->Project( reticle_hit_offset, pos3d );
 //		weapon_hitting = HUDInfo::Get_Weapon_Target_Object() != nullptr;
 		RenderImages[RETICLE_HIT]->Reset();
-		RenderImages[RETICLE_HIT]->Add_Quad( RectClass( reticle_hit_offset.X - RETICLE_WIDTH/2, reticle_hit_offset.Y - RETICLE_HEIGHT/2, reticle_hit_offset.X + RETICLE_WIDTH/2, reticle_hit_offset.Y + RETICLE_HEIGHT/2 ), reticle_color);
+		RenderImages[RETICLE_HIT]->Add_Quad( RectClass( reticle_hit_offset.X - reticle_width/2, reticle_hit_offset.Y - RETICLE_HEIGHT/2, reticle_hit_offset.X + reticle_width/2, reticle_hit_offset.Y + RETICLE_HEIGHT/2 ), reticle_color);
 		RenderImages[RETICLE_HIT]->Set_Hidden( false );
 	} else {
 		RenderImages[RETICLE_HIT]->Set_Hidden( true );

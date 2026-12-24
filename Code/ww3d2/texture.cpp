@@ -946,7 +946,7 @@ void TextureClass::_Init_Filters(TextureClass::TextureFilterMode filter_type)
 		_MagTextureFilters[i][FILTER_TYPE_DEFAULT]=_MagTextureFilters[i][FILTER_TYPE_BEST];
 		_MipMapFilters[i][FILTER_TYPE_DEFAULT]=_MipMapFilters[i][FILTER_TYPE_BEST];
 
-		DX8Wrapper::Set_DX8_Texture_Sampler_State(i,D3DSAMP_MAXANISOTROPY,2);
+		DX8Wrapper::Set_DX8_Texture_Sampler_State(i,D3DSAMP_MAXANISOTROPY,filter_type==TextureClass::TEXTURE_FILTER_ANISOTROPIC ? 16 : 2);
 	}
 
 }

@@ -15,15 +15,56 @@ A modified version of the Command & Conquer: Renegade engine with a new Vulkan r
 
 Tested with the Steam version (1.037). Other versions may work; the setup warns you about them.
 
+The setup is in English and German. It starts in the language of Windows, and you can choose the other one.
+
+### Update
+
+Download the new `OpenW3D-Setup.exe` and run it. It finds your installation and offers to update it. If it does not, choose your game folder as the target folder. Close the game first.
+
+An update replaces only the program files. These stay as they are:
+
+- settings, key bindings, savegames and screenshots (one exception when you update version 0.1.0: a HUD scale of 100 % becomes automatic)
+- the copied Renegade files and everything you added to the folder yourself
+- the HD textures (they are made again only if a new version makes better ones)
+- the DLSS and FSR files you have already downloaded
+
+If you cancel an update, you still have the version you had before.
+
+### Uninstall
+
+Use the list of apps in Windows. The uninstaller asks whether to keep your savegames and settings. If you keep them, you can later install into the same folder and use them again. If you have several installations, the list shows the newest one; start `unins000.exe` in the folder of another one to remove that.
+
 ### Requirements
 
 - 64-bit Windows
 - A graphics card with Vulkan 1.3. Ray traced lighting also needs hardware ray tracing (Vulkan ray query).
 - About 4.5 GB of free disk space with HD textures
 
+One player reports it running with Proton on Linux; not tested by us.
+
 NVIDIA DLSS and AMD FSR are optional. They are not part of this repository or the setup: if you choose them, the setup shows the vendor's licence and downloads the files from NVIDIA or AMD. Otherwise the game uses its own upscaler.
 
-## What is new
+## New in version 0.2.0
+
+- Ray traced lighting and volumetric fog are much faster. On an RTX 5080 at 2560 x 1440 with DLSS, the intro of mission 1 now runs at about 160 instead of 64 fps with everything on; places that were fast before gain less. The volumetric fog has quality levels.
+- Vehicles leave tyre and track marks on soft ground, soldiers leave footprints, explosions leave scorch marks, and bullet holes depend on the material.
+- The picture has the right proportions on every screen shape. Until now, 16:9 showed the 4:3 picture stretched by a third. If you prefer the old picture, set the FOV to "Original".
+- Menus and HUD are undistorted on screens from 4:3 to 32:9.
+- The HUD now scales with your screen; you can set 100 % again under Options > Configuration > Enhancements.
+- You can choose English, German or French for the game's texts on the Video tab of the options. It applies at once. The voices stay in the language of your own Renegade installation.
+- Options that need a restart are marked with a *, and the game reminds you when you changed one.
+- Texture filter and lighting mode can be changed in the game (Performance tab, Expert mode).
+- The weapon in your hands keeps its size with a large FOV; before, the arms floated in the picture.
+- Floors and roads are sharper at a distance.
+- New installations start in the resolution of your monitor. Version 0.1.0 started at 800 x 600: if you never changed that, choose your resolution under Options > Configuration > Video.
+- Fixed: multiplayer clients crashed as soon as two or more players or vehicles were in view.
+- Fixed: black patches on some surfaces at a distance with HD textures; the update repairs existing HD textures in a few seconds.
+- Also fixed: a crash when quitting from the Configuration screen, a misplaced ammunition counter and a stretched reticle on wide screens, a HUD scale that only applied in part, and several smaller faults.
+- The setup can update an existing installation and keeps your settings, savegames and HD textures.
+- The setup is available in German.
+- The uninstaller can keep your savegames and settings.
+
+## What Renegade Redux adds
 
 - Vulkan renderer, 64-bit, replacing Direct3D
 - Ray traced shadows, ambient occlusion, reflections and indirect light, and relighting of the original levels
@@ -34,6 +75,15 @@ NVIDIA DLSS and AMD FSR are optional. They are not part of this repository or th
 - HD textures and material maps made from your own game files
 
 Every upgrade can be switched off under Options > Configuration > Enhancements.
+
+## If the game runs too slowly
+
+All of this is under Options > Configuration > Enhancements. Most changes there need a restart of the game; the options with a * say so.
+
+1. **Upscaler and render scale:** a lower render scale helps most when the graphics card is the limit, above all at high resolutions. DLSS and FSR need the files that the setup can download.
+2. **Ray tracing:** switch off the parts one by one, or all of them.
+3. **Volumetric fog:** choose a lower quality or switch it off.
+4. **HD textures** need more graphics memory.
 
 ## Known issues
 

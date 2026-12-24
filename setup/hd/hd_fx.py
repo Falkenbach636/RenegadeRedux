@@ -20,6 +20,8 @@ import os, sys, subprocess, argparse
 import numpy as np
 from PIL import Image, ImageFilter
 
+import hd_mips
+
 # set by make_hd.py: folder of the extracted original textures, output folder, texconv.exe
 SRC_DIR = OUT_DIR = TEXCONV = None
 CREATIONFLAGS = 0          # make_hd.py: no console windows, below-normal priority
@@ -266,17 +268,29 @@ def build(preview=None):
             new = regenerate(src_cell, kind, cell * SCALE, noise, t, seed_offset=frame * 3.1)
         out[cy * SCALE:(cy + cell) * SCALE, cx * SCALE:(cx + cell) * SCALE] = new
         log(f'{kind:9} {rows}x{rows} frame {frame:2}: cell {cell} px -> {cell * SCALE} px', flush=True)
-    img = Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGBA')
     os.makedirs(OUT_DIR, exist_ok=True)
-    png = os.path.join(OUT_DIR, 'e_master01.png')
-    img.save(png)
     if preview:
+        img = Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGBA')
         bg = Image.new('RGBA', img.size, (40, 60, 90, 255))
         bg.alpha_composite(img)
         bg.convert('RGB').save(preview)
-    subprocess.check_call([TEXCONV, '-nologo', '-y', '-dx9', '-f', 'BC3_UNORM', '-m', '0', '-if', 'FANT', '-o', OUT_DIR, '--', png],
+    return write_dds(out, 'e_master01', '-if', 'FANT')
+
+
+def write_dds(img, name, *options):
+    """img: RGBA, 0..1"""
+    img = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
+    if img[..., 3].min() < 255:
+        d = os.path.join(OUT_DIR, 'levels')
+        os.makedirs(d, exist_ok=True)
+        f = os.path.join(d, name + '.dds')
+        hd_mips.compress(TEXCONV, [f], OUT_DIR, hd_mips.save(f, img, False), CREATIONFLAGS)
+        return os.path.join(OUT_DIR, name + '.dds')
+    png = os.path.join(OUT_DIR, name + '.png')
+    Image.fromarray(img, 'RGBA').save(png)
+    subprocess.check_call([TEXCONV, '-nologo', '-y', '-dx9', '-f', 'BC3_UNORM', '-m', '0', *options, '-o', OUT_DIR, '--', png],
                           stdout=subprocess.DEVNULL, creationflags=CREATIONFLAGS)
-    return os.path.join(OUT_DIR, 'e_master01.dds')
+    return os.path.join(OUT_DIR, name + '.dds')
 
 
 def build_lightning_bolt():
@@ -395,10 +409,7 @@ def build_ion_flares():
         src = np.asarray(Image.open(os.path.join(SRC_DIR, name + '.dds')).convert('RGBA'), np.float32) / 255.0
         size = src.shape[0] * 4
         img = build_streak(src, size) if kind == 'streak' else build_starburst(src, size, seed=len(outputs) + 7)
-        png = os.path.join(OUT_DIR, name + '.png')
-        Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGBA').save(png)
-        subprocess.check_call([TEXCONV, '-nologo', '-y', '-dx9', '-f', 'BC3_UNORM', '-m', '0', '-o', OUT_DIR, '--', png], stdout=subprocess.DEVNULL, creationflags=CREATIONFLAGS)
-        outputs.append(os.path.join(OUT_DIR, name + '.dds'))
+        outputs.append(write_dds(img, name))
         log(name, kind, size, flush=True)
     return outputs
 
@@ -480,11 +491,7 @@ def build_all_fx(wanted=None):
                 img[..., 3] = np.maximum(alpha_up, img[..., 3]) if src[..., 3].min() < 0.99 else 1.0
             else:
                 img = build_soft(src, W, H)
-            png = os.path.join(OUT_DIR, name + '.png')
-            Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), 'RGBA').save(png)
-            subprocess.check_call([TEXCONV, '-nologo', '-y', '-dx9', '-f', 'BC3_UNORM', '-m', '0', '-o', OUT_DIR, '--', png],
-                                  stdout=subprocess.DEVNULL, creationflags=CREATIONFLAGS)
-            outputs.append(os.path.join(OUT_DIR, name + '.dds'))
+            outputs.append(write_dds(img, name))
             log(f'{method:6} {name:20} {w}x{h} -> {W}x{H}', flush=True)
     return outputs
 

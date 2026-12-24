@@ -77,7 +77,15 @@ set(COMMANDO_SRC
     mainloop.cpp
     mainloop.h
     rendercapture.cpp
+    nettest.cpp
+    nettest.h
     rendercapture.h
+    menutour.cpp
+    optionnotes.cpp
+    optionnotes.h
+    language.cpp
+    language.h
+    menutour.h
     resolutionchange.cpp
     resolutionchange.h
     shutdown.cpp

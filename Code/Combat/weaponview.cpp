@@ -223,6 +223,31 @@ void 	WeaponViewClass::Enable( bool enable )
 }
 
 /*
+** The hands and the weapon are built for the original field of view: with a larger one they'd be small, far down, and show the
+** cut ends of the arms. Stretched across the view by as much as the view grew they keep their size on the screen (as if
+** drawn with a camera of their own, but the ray traced effects find them where they are seen).
+*/
+static	Vector3	Widen_Vector( const Vector3 & v, float scale )
+{
+	const Matrix3D & camera = COMBAT_CAMERA->Get_Transform();		// x right, y up, looks along -z
+	const Vector3 right = camera.Get_X_Vector(), up = camera.Get_Y_Vector();
+	return v + right * ( Vector3::Dot_Product( v, right ) * ( scale - 1.0f ) ) + up * ( Vector3::Dot_Product( v, up ) * ( scale - 1.0f ) );
+}
+
+static	Vector3	Widen_Point( const Vector3 & point, float scale )
+{
+	const Vector3 eye = COMBAT_CAMERA->Get_Transform().Get_Translation();
+	return eye + Widen_Vector( point - eye, scale );
+}
+
+static	Matrix3D	Widen_For_View( const Matrix3D & tm )
+{
+	const float scale = CCameraClass::Get_Field_Of_View_Scale();
+	return Matrix3D( Widen_Vector( tm.Get_X_Vector(), scale ), Widen_Vector( tm.Get_Y_Vector(), scale ), Widen_Vector( tm.Get_Z_Vector(), scale ),
+		Widen_Point( tm.Get_Translation(), scale ) );
+}
+
+/*
 **	called each time through the main loop
 */
 void 	WeaponViewClass::Think()
@@ -602,6 +627,9 @@ void 	WeaponViewClass::Think()
 
 			HandsPhysObj->Set_Transform( tm );
 		}
+		if ( Is_Widened() && COMBAT_CAMERA ) {
+			HandsPhysObj->Set_Transform( Widen_For_View( tm ) );
+		}
 
 	}
 
@@ -621,10 +649,25 @@ RenderObjClass *	WeaponViewClass::Peek_Model()
 Vector3	WeaponViewClass::Get_Muzzle_Pos()
 {
 	if ( WeaponModel ) {
+		Vector3 pos = Get_Shown_Muzzle_Pos();
+		return Is_Widened() && COMBAT_CAMERA ? Widen_Point( pos, 1.0f / CCameraClass::Get_Field_Of_View_Scale() ) : pos;
+	}
+
+	return COMBAT_CAMERA->Get_Transform().Get_Translation();
+}
+
+Vector3	WeaponViewClass::Get_Shown_Muzzle_Pos()
+{
+	if ( WeaponModel ) {
 		return WeaponModel->Get_Bone_Transform( "muzzlea0" ).Get_Translation();
 	}
 
 	return COMBAT_CAMERA->Get_Transform().Get_Translation();
+}
+
+bool	WeaponViewClass::Is_Widened()
+{
+	return CCameraClass::Get_Field_Of_View_Scale() != 1.0f;
 }
 
 const char * WeaponActionNames[ NUM_WEAPON_STATES ] = {

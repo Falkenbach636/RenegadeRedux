@@ -56,6 +56,7 @@
 #include "scexplosionevent.h"
 #include "transientlights.h"
 #include "blasteffects.h"
+#include "traces.h"
 #include "debrismgr.h"
 
 /*
@@ -287,8 +288,10 @@ void	ExplosionManager::Create_Explosion_At( int explosion_def_id, const Matrix3D
 	if ( !explosion_def->DecalFilename.Is_Empty() ) {
 		StringClass	new_name(true);
 		::Strip_Path_From_Filename( new_name, explosion_def->DecalFilename );
-		PhysicsSceneClass::Get_Instance()->Create_Decal( blast_tm, new_name,
+		if ( !Traces::Scorch( blast_tm, new_name, explosion_def->DecalSize ) ) {
+			PhysicsSceneClass::Get_Instance()->Create_Decal( blast_tm, new_name,
 																		explosion_def->DecalSize, false, false );
+		}
 	}
 
 

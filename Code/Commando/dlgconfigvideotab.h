@@ -128,6 +128,8 @@ protected:
 	static int PendingWidth;
 	static int PendingHeight;
 	static int PendingMode;	// OpenW3D: -1 = keep the display mode
+	static bool PendingConfirm;	// OpenW3D: chosen by the player: ask whether to keep it
+	void Update_Note (void);
 };
 
 

@@ -4,6 +4,8 @@ set(WWTRANSLATEDB_SRC
     tdbcategory.cpp
     translatedb.cpp
     translateobj.cpp
+    localtext.cpp
+    localtext.h
     stringtwiddler.h
     tdbcategories.h
     tdbcategory.h

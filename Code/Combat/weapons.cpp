@@ -1323,7 +1323,7 @@ void	WeaponClass::Do_Continuous_Effects( bool enable )
 		// if first person star, use first muzzle
 		if ( (Get_Owner() == COMBAT_STAR) && CombatManager::Is_First_Person() ) {
 
-			Vector3	fp_muzzle_pos = WeaponViewClass::Get_Muzzle_Pos();
+			Vector3	fp_muzzle_pos = WeaponViewClass::Get_Shown_Muzzle_Pos();
 			Matrix3D muzzle;
 			muzzle.Obj_Look_At( fp_muzzle_pos, Get_Owner()->Get_Targeting_Pos(), 0 );
 

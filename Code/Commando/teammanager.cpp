@@ -37,6 +37,7 @@
 #include "teammanager.h" // I WANNA BE FIRST!
 
 #include <stdio.h>
+#include "localtext.h"
 #include "miscutil.h"
 #include "_globals.h"
 #include "assets.h"
@@ -92,7 +93,9 @@ void cTeamManager::Onetime_Init(void)
 		WWASSERT(PTextRenderer == nullptr);
 		PTextRenderer = new Render2DTextClass(PFont);
    	WWASSERT(PTextRenderer != nullptr);
+		Render2DClass::Begin_UI_Scale();	// drawn with the HUD (HUD scaling)
 		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		Render2DClass::End_UI_Scale();
 	}
 	renderer_team_heading=U_CHAR("");
 	renderer_is_intermission_true=false;
@@ -119,7 +122,9 @@ void cTeamManager::Onetime_Shutdown(void)
 void cTeamManager::Update_Screen_Size(void)
 {
 	if (PTextRenderer != nullptr) {
+		Render2DClass::Begin_UI_Scale();	// drawn with the HUD (HUD scaling)
 		PTextRenderer->Set_Coordinate_Range(Render2DClass::Get_Screen_Resolution());
+		Render2DClass::End_UI_Scale();
 		renderer_screen_size_changed = true;
 	}
 }
@@ -478,7 +483,7 @@ void cTeamManager::Construct_Heading(WideStringClass & string)
 	// Kills
 	//
    if (is_verbose) {
-		substring.Format(U_CHAR("%-8s"), TRANSLATION(IDS_MP_KILLS));
+		substring.Format(U_CHAR("%-8s"), Short_Text(TRANSLATION(IDS_MP_KILLS), U_CHAR("Kills"), 7));
 		string += substring;
    }
 
@@ -486,7 +491,7 @@ void cTeamManager::Construct_Heading(WideStringClass & string)
 	// Deaths
 	//
 	if (is_verbose) {
-		substring.Format(U_CHAR("%-8s"), TRANSLATION(IDS_MP_DEATHS));
+		substring.Format(U_CHAR("%-8s"), Short_Text(TRANSLATION(IDS_MP_DEATHS), U_CHAR("Deaths"), 7));
 		string += substring;
    }
 
@@ -617,7 +622,7 @@ void cTeamManager::Render_Team_List(void)
 	if (The_Game()->IsIntermission.Is_True()) {
 		XPos = int(Render2DClass::Get_Screen_Resolution().Center().X - text_len / 2.0f);
 	} else {
-		XPos = int(Render2DClass::Get_Screen_Resolution().Right - 20 - text_len);
+		XPos = int(Render2DClass::Get_HUD_Rect().Right - 20 - text_len);
 	}
 
 	YPos = 10;

@@ -966,7 +966,7 @@ void CombatManager::Render()
 			TransientLights::Submit();	// muzzle flashes and explosions
 			BlastEffects::Submit();
 			VehicleDazzleClass::Set_Lamp_Brightness( 0.22f + 0.78f * TransientLights::Get_Headlight_Need() );
-			DX8MeshRendererClass::Set_View_Model( WeaponViewClass::Peek_Model() );
+			DX8MeshRendererClass::Set_View_Model( WeaponViewClass::Peek_Model(), WeaponViewClass::Is_Widened() );
 			WW3D::Render(COMBAT_SCENE, MainCamera);
 			DX8MeshRendererClass::Set_View_Model( nullptr );
 

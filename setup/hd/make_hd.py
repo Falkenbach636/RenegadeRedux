@@ -2,12 +2,18 @@
 C&C Renegade files, on the player's PC.
 
 usage: python -I make_hd.py --game "<target folder>" [--progress <file>] [--only stem,stem] [--keep-work] [--force]
+       python -I make_hd.py --repair "<Data/HD folder>" [--listed] [--progress <file>]
 
 Reads <game>/Data/*.mix|*.dat (always.dat, Always2.dat, maps) and writes
   <game>/Data/HD/<stem>.dds                 HD textures (1239)
   <game>/Data/HD/materials/<stem>_mat.png   material maps (1333) + materials.txt + materials.json
+  <game>/Data/HD/version.txt                version of the generator (hd_version.txt), written last
   <game>/Data/mgwep_ag_2.w3d                repaired Weapons Factory monitor
 Work files go to <game>/_hd_work (deleted at the end; a rerun after an interruption continues there).
+
+--repair makes only the smaller levels (mipmaps) of the textures with an alpha channel again: version 1 had black patches
+there. It takes seconds, needs no GPU and can be interrupted and repeated. --listed leaves files alone that this generator
+does not make. A run with --game does the same first if it finds textures of version 1; if the set is complete, that is all.
 
 Prints "PROGRESS <done> <total> <stage>" lines (also written to --progress <file>, last line only).
 Exit code 0: done. 2: no usable Vulkan GPU for the upscaler: the monitor repair is written, no HD
@@ -24,7 +30,11 @@ from PIL import Image, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import hd_fx, hd_materials, hd_monitor  # noqa: E402
+import hd_fx, hd_materials, hd_mips, hd_monitor  # noqa: E402
+
+with open(os.path.join(HERE, 'hd_version.txt')) as _f:
+    _v = _f.read().split()
+VERSION, REPAIR_FROM = int(_v[0]), int(_v[2])       # textures of REPAIR_FROM .. VERSION - 1 need only a repair
 
 SCALE = 4
 MAX_OUT = 2048
@@ -309,10 +319,11 @@ def gpu_check(work):
     return ok
 
 
-def texconv(files, out_dir, fmt, cutout):
-    cmd = [TEXCONV, '-nologo', '-y', '-dx9', '-f', fmt, '-m', '0', '-if', 'FANT', '-o', out_dir]
-    if cutout:
-        cmd += ['-keepcoverage', '0.5']
+def texconv(files, out_dir, levels):
+    """levels: 0 = opaque PNGs, texconv makes the levels; otherwise DDS files that have them (hd_mips.save)."""
+    if levels:
+        return hd_mips.compress(TEXCONV, files, out_dir, levels, NO_WINDOW)
+    cmd = [TEXCONV, '-nologo', '-y', '-dx9', '-f', 'BC1_UNORM', '-m', '0', '-if', 'FANT', '-o', out_dir]
     r = run(cmd + ['--'] + files, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if r.returncode:
         raise RuntimeError('texconv failed: ' + r.stderr.decode('latin-1', 'replace')[-500:])
@@ -424,22 +435,25 @@ def w_prepare(kind, stem, src_dir, d_rgb, d_alpha):
 
 
 def w_finish(kind, stem, src_dir, u_rgb, u_alpha, rgba_dir, mat_dir, stat_dir, want_dds, want_mat):
-    """Returns (stem, png for texconv or None, format, cutout, failed)."""
+    """Returns (stem, picture for texconv or None, its levels as in texconv(), failed)."""
     src = load_src(src_dir, stem)
     img = finish(kind, stem, src, u_rgb, u_alpha)
     srcname = os.path.basename(source_file(src_dir, stem))
     if img is None:
         if want_mat:            # material from the original instead
             material(Image.fromarray(src, 'RGBA'), stem, mat_dir, stat_dir, 'original', 'original:' + srcname)
-        return stem, None, None, False, True
+        return stem, None, 0, True
     if want_mat:
         material(img, stem, mat_dir, stat_dir, 'hd', 'upscale:' + srcname)
     if not want_dds:
-        return stem, None, None, False, False
+        return stem, None, 0, False
+    ak = alpha_kind(src[..., 3])
+    if ak != 'opaque':
+        dds = os.path.join(rgba_dir, stem + '.dds')
+        return stem, dds, hd_mips.save(dds, np.asarray(img), ak == 'cutout'), False
     png = os.path.join(rgba_dir, stem + '.png')
     img.save(png)
-    ak = alpha_kind(src[..., 3])
-    return stem, png, 'BC1_UNORM' if ak == 'opaque' else 'BC3_UNORM', ak == 'cutout', False
+    return stem, png, 0, False
 
 
 def w_fx(task, src_dir, out_dir, tc):
@@ -536,14 +550,14 @@ def run_gan(todo, recipe, src_dir, work, hd_dir, mat_dir, stat_dir, prog, pool):
                         for s in stems]
                 batches = {}
                 for f in futs:
-                    stem, png, fmt, cutout, bad = f.result()
+                    stem, picture, levels, bad = f.result()
                     prog('finish ' + kind, 0.5)
                     if bad:
                         failed.append(stem)
-                    elif png:
-                        batches.setdefault((fmt, cutout), []).append(png)
-                results([tconv.submit(texconv, files[j:j + 16], d['dds'], fmt, cutout)
-                         for (fmt, cutout), files in batches.items() for j in range(0, len(files), 16)])
+                    elif picture:
+                        batches.setdefault(levels, []).append(picture)
+                results([tconv.submit(texconv, files[j:j + 16], d['dds'], levels)
+                         for levels, files in batches.items() for j in range(0, len(files), 16)])
                 for f in os.listdir(d['dds']):
                     os.replace(os.path.join(d['dds'], f), os.path.join(hd_dir, f.lower()))
                 shutil.rmtree(os.path.join(gan, str(i)), ignore_errors=True)
@@ -621,17 +635,113 @@ def side_tasks(pool, limit, fx, orig, src_dir, work, hd_dir, mat_dir, stat_dir, 
     return th, futs
 
 
+# ---------------------------------------------------------------- repair
+
+def made_version(hd_dir, recipe):
+    """Version of the generator that made the textures in hd_dir; without a stamp it was 1. None = there are none."""
+    try:
+        with open(os.path.join(hd_dir, 'version.txt')) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 1 if any(os.path.exists(os.path.join(hd_dir, s + '.dds')) for s in recipe['hd']) else None
+
+
+def is_complete(hd_dir, recipe):
+    want = [s + '.dds' for s in recipe['hd']] + [f'materials/{s}_mat.png' for s in recipe['materials']]
+    return all(os.path.exists(os.path.join(hd_dir, f)) for f in want + ['materials/materials.txt', 'materials/materials.json'])
+
+
+def write_version(hd_dir):
+    with open(os.path.join(hd_dir, 'version.txt'), 'w') as f:
+        f.write(f'{VERSION}\n')
+
+
+def repair(hd_dir, recipe, listed, prog):
+    """Returns (textures repaired, names that failed). A texture that fails stays as it was."""
+    t0 = time.time()
+    names = [f for f in sorted(os.listdir(hd_dir)) if f.lower().endswith('.dds') and (not listed or f[:-4].lower() in recipe['hd'])]
+    prog.total = max(1, len(names))
+    work = os.path.join(hd_dir, '_repair')              # same drive: each finished file is moved into place in one step
+    shutil.rmtree(work, ignore_errors=True)
+    made = os.path.join(work, 'made')
+    os.makedirs(made)
+    failed, batches, count = [], {}, 0
+    pool, n = make_pool()
+    try:
+        # effect textures are never cutouts; None = look at the alpha
+        futs = [(f, pool.submit(hd_mips.repair_make, os.path.join(hd_dir, f), work,
+                                False if recipe['hd'].get(f[:-4].lower()) == 'fx' else None)) for f in names]
+        for f, fut in futs:
+            try:
+                levels = fut.result()
+            except Exception as e:
+                print('repair:', f, type(e).__name__, e, flush=True)
+                failed.append(f)
+                levels = 0
+            if levels:
+                batches.setdefault(levels, []).append(f)
+            else:
+                prog('repair')
+
+        def compress(files, levels):
+            bad = []
+            try:
+                texconv([os.path.join(work, f) for f in files], made, levels)
+            except Exception as e:
+                print('repair:', e, flush=True)
+            for f in files:
+                try:
+                    hd_mips.repair_put(os.path.join(hd_dir, f), os.path.join(made, f))
+                except Exception as e:
+                    print('repair:', f, type(e).__name__, e, flush=True)
+                    bad.append(f)
+            return bad
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(8, n))) as tp:
+            parts = [(files[i:i + 4], levels) for levels, files in batches.items() for i in range(0, len(files), 4)]
+            for (files, levels), fut in [(p, tp.submit(compress, *p)) for p in parts]:
+                bad = fut.result()
+                failed += bad
+                count += len(files) - len(bad)
+                prog('repair', len(files))
+    finally:
+        pool.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
+    print(f'make_hd: repaired {count} of {len(names)} HD textures, {len(failed)} failed, {time.time() - t0:.0f} s', flush=True)
+    return count, failed
+
+
+def repair_set(hd_dir, recipe, listed, prog):
+    """Exit code. The stamp is for complete sets only: the setup takes a set with a stamp for complete."""
+    if not os.path.isdir(hd_dir) or not TEXCONV:
+        print('ERROR: no folder ' + hd_dir if TEXCONV else 'ERROR: texconv.exe not found next to make_hd.py', flush=True)
+        return 1
+    failed = repair(hd_dir, recipe, listed, prog)[1]
+    if failed:
+        print('ERROR: these HD textures could not be repaired and stay as they were:', ' '.join(failed), flush=True)
+        return 1
+    if is_complete(hd_dir, recipe):
+        write_version(hd_dir)
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--game', required=True)
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument('--game')
+    what.add_argument('--repair', metavar='HD_FOLDER')
+    ap.add_argument('--listed', action='store_true', help='with --repair: only textures that this generator makes')
     ap.add_argument('--progress')
     ap.add_argument('--only', help='comma separated stems (testing)')
     ap.add_argument('--keep-work', action='store_true')
     ap.add_argument('--force', action='store_true', help='start over (deletes the work folder)')
     a = ap.parse_args()
     t0 = time.time()
+    with open(os.path.join(HERE, 'hd_recipe.json')) as f:
+        recipe = json.load(f)
+    if a.repair:
+        return repair_set(os.path.abspath(a.repair), recipe, a.listed, Progress(a.progress))
     game = os.path.abspath(a.game)
     data = os.path.join(game, 'Data')
     if not os.path.exists(os.path.join(data, 'always.dat')):
@@ -640,17 +750,24 @@ def main():
     if not TEXCONV:
         print('texconv.exe not found next to make_hd.py', flush=True)
         return 1
-    with open(os.path.join(HERE, 'hd_recipe.json')) as f:
-        recipe = json.load(f)
     only = set(s.strip().lower() for s in a.only.split(',')) if a.only else None
     hd = {k: v for k, v in recipe['hd'].items() if not only or k in only}
     mats = {k: v for k, v in recipe['materials'].items() if not only or k in only}
     work = os.path.join(game, '_hd_work')
     if a.force:
         shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(work, exist_ok=True)
-    src_dir, stat_dir = os.path.join(work, 'src'), os.path.join(work, 'mat')
+    # Textures of an older version that only need a repair: that is all for a complete set; otherwise the rest is made below.
     hd_dir = os.path.join(data, 'HD')
+    marker = os.path.join(work, 'version')      # the textures made with this work folder are of this version
+    if not only and not os.path.exists(marker) and REPAIR_FROM <= (made_version(hd_dir, recipe) or 0) < VERSION:
+        complete = is_complete(hd_dir, recipe) and os.path.exists(os.path.join(data, 'mgwep_ag_2.w3d'))
+        rc = repair_set(hd_dir, recipe, True, Progress(a.progress))
+        if rc or complete:
+            return rc
+    os.makedirs(work, exist_ok=True)
+    with open(marker, 'w') as f:
+        f.write(f'{VERSION}\n')
+    src_dir, stat_dir = os.path.join(work, 'src'), os.path.join(work, 'mat')
     mat_dir = os.path.join(hd_dir, 'materials')
     for p in (stat_dir, hd_dir, mat_dir):
         os.makedirs(p, exist_ok=True)
@@ -718,6 +835,8 @@ def main():
         for stem in sorted(manifest):
             s = manifest[stem]
             f.write('%s\t%.3f\t%.3f\t%.3f\t%s\n' % (stem, s['roughness'], s['metalness'], s['ao'], s['category']))
+    if not only:        # the setup makes or repairs the textures when this differs from its own version
+        write_version(hd_dir)
     prog('done')
     if not a.keep_work:
         shutil.rmtree(work, ignore_errors=True)

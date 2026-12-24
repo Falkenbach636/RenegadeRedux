@@ -100,6 +100,19 @@ void main()
 	float distance = length(world - pc.eye.xyz);
 	vec3 view_dir = (world - pc.eye.xyz) / max(distance, 1e-4);
 
+	// Most of the screen is out of every light's reach (the surface may lie a little beside 'world').
+	bool reached = false;
+	for (int k = 0; k < count && !reached; ++k) {
+		RtLight l = rt_lights[first + k];
+		reached = length(l.position.xyz - world) < l.color.w + distance * 0.02 + 0.05;
+	}
+	if (!reached) {
+		if (IN_PLACE == 0) {
+			imageStore(result, p, color);
+		}
+		return;
+	}
+
 	// Normal from the depth buffer (fallback), from the nearer neighbour on each axis.
 	ivec2 size = ivec2(pc.render.xy);
 	ivec2 px = ivec2(min(p.x + 1, size.x - 1), p.y), nx = ivec2(max(p.x - 1, 0), p.y);
@@ -122,16 +135,14 @@ void main()
 	vec3 surface = world;
 	vec3 geometric = normal;
 
-	rayQueryEXT query;
-	RT_PRIMARY(query, grass, world, pc.eye.xyz, view_dir, distance);
-	RT_PROCEED(query)
-	if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-		float t = grass ? distance : rayQueryGetIntersectionTEXT(query, true);
-		int material_index = rt_material_index(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
-		if (abs(t - distance) <= distance * 0.02 + 0.05 && material_index >= 0) {
+	RtSurface here = rt_surface(p);
+	if (here.found) {
+		float t = grass ? distance : here.t;
+		int material_index = rt_material_index(here.custom);
+		if (material_index >= 0) {
 			RtMaterial m = rt_materials[material_index];
-			uvec3 tri = rt_triangle(m, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
-			vec3 w = rt_weights(rayQueryGetIntersectionBarycentricsEXT(query, true));
+			uvec3 tri = rt_triangle(m, here.primitive);
+			vec3 w = rt_weights(here.barycentrics);
 			float lod = log2(max(distance * 100.0 / pc.render.y, 1.0));
 			vec4 texel = (m.flags & RT_MATERIAL_UV) != 0u ?
 				textureLod(rt_textures[nonuniformEXT(m.texture)], rt_uv(m, tri, w), lod) :
@@ -141,8 +152,7 @@ void main()
 			if (!prelit && (m.flags & RT_MATERIAL_GI) != 0u) {
 				albedo *= clamp(vec3(m.diffuse_r, m.diffuse_g, m.diffuse_b), 0.0, 1.0);
 			}
-			mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(query, true);
-			mat3 normal_matrix = transpose(inverse(mat3(to_world)));
+			mat3 normal_matrix = transpose(inverse(mat3(rt_to_world(m))));
 			geometric = normalize(normal_matrix * rt_object_normal(m, tri));
 			if (dot(geometric, view_dir) > 0.0) {
 				geometric = -geometric;

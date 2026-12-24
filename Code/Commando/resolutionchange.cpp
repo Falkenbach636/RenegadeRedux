@@ -43,6 +43,22 @@
 
 ////////////////////////////////////////////////////////////////
 //
+//	HUD_Scale_Changed
+//
+////////////////////////////////////////////////////////////////
+void
+HUD_Scale_Changed (void)
+{
+	HUDClass::Update_Screen_Size ();
+	RadarManager::Update_Screen_Size ();
+	cPlayerManager::Update_Screen_Size ();
+	cTeamManager::Update_Screen_Size ();
+	return ;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	Screen_Resolution_Changed
 //
 ////////////////////////////////////////////////////////////////
@@ -57,8 +73,7 @@ Screen_Resolution_Changed (void)
 	//
 	//	In-game HUD
 	//
-	HUDClass::Update_Screen_Size ();
-	RadarManager::Update_Screen_Size ();
+	HUD_Scale_Changed ();
 
 	//
 	//	Text windows
@@ -78,8 +93,6 @@ Screen_Resolution_Changed (void)
 	//
 	MultiHUDClass::Update_Screen_Size ();
 	cGameData::Update_Screen_Size ();
-	cPlayerManager::Update_Screen_Size ();
-	cTeamManager::Update_Screen_Size ();
 	return ;
 }
 
@@ -129,6 +142,7 @@ Screen_Resolution_Reopen_Menus (void)
 	//	Re-create it, laid out for the new screen size
 	//
 	if (main_menu != nullptr) {
+		MainMenuDialogClass::Set_Underneath (has_options || has_tech);
 		MainMenuDialogClass::Display ();
 	} else if (eva_menu != nullptr) {
 		START_DIALOG (EVAEncyclopediaMenuClass);
@@ -139,6 +153,7 @@ Screen_Resolution_Reopen_Menus (void)
 	if (has_options) {
 		START_DIALOG (OptionsMenuClass);
 	}
+	MainMenuDialogClass::Set_Underneath (false);
 
 	if (has_tech) {
 		START_DIALOG (TechOptionsMenuClass);
