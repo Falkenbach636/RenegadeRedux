@@ -78,6 +78,10 @@ const LocalTextEntry Entries[] =
 	{ U_CHAR("Press Back to change the language."),
 		U_CHAR("Mit 'Zur\u00FCck' wird die Sprache umgestellt."),
 		U_CHAR("Cliquez sur Retour pour changer de langue.") },
+	//	(without accents: shown in a message box)
+	{ U_CHAR("The graphics driver was reset. Please start the game again."),
+		U_CHAR("Der Grafiktreiber wurde neu gestartet. Bitte starten Sie das Spiel neu."),
+		U_CHAR("Le pilote graphique s'est interrompu. Relancez le jeu.") },
 	{ U_CHAR("Press Back to apply the changes."),
 		U_CHAR("Mit 'Zur\u00FCck' werden die \u00C4nderungen \u00FCbernommen."),
 		U_CHAR("Cliquez sur Retour pour appliquer les changements.") },

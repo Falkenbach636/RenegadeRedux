@@ -71,6 +71,11 @@
 #include "demosupport.h"
 #include "GameSpy_QnR.h"
 #include "dlgconfigvideotab.h"
+#include "dx8wrapper.h"
+#include "localtext.h"
+#include "widestring.h"
+#include "win.h"
+#include "wwdialog.h"
 #include "directinput.h"
 
 
@@ -124,8 +129,32 @@ void Stop_Main_Loop(int exitCode)
 }
 
 
+/*
+** OpenW3D: after a reset of the graphics driver nothing can be drawn any more. Tell the player and quit, instead of
+** running on with a frozen picture.
+*/
+static bool Quit_If_Device_Lost(void)
+{
+	if (!DX8Wrapper::Is_Device_Lost()) {
+		return false;
+	}
+	if (!RenderCaptureClass::Is_Enabled() || RenderCaptureClass::Is_Playing()) {	// not in unattended runs
+		StringClass message;
+		WideStringClass text(Local_Text(U_CHAR("The graphics driver was reset. Please start the game again.")));
+		text.Convert_To(message);
+		::ShowWindow(MainWindow, SW_MINIMIZE);	// the message must not be behind the game
+		::Show_Message_Box(MESSAGEBOX_BUTTONS_OK | MESSAGEBOX_SEVERITY_ERROR, message, "Renegade");
+	}
+	Stop_Main_Loop(EXIT_FAILURE);
+	return true;
+}
+
 void _Game_Main_Loop_Loop(void)
 {
+	if (Quit_If_Device_Lost()) {
+		return;
+	}
+
 	WWPROFILENAMED( "Main Loop", top );
 
 	unsigned int time1 = TIMEGETTIME();

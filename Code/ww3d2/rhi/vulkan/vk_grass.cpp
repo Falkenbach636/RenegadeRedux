@@ -342,6 +342,9 @@ void Device::LevelChanged(void)
 	Tree_Clear();
 	Grass_Clear();
 	Traces_Clear();
+	// The old level's walls would stay in the ray traced scene for RT_PERSIST_FRAMES more frames.
+	RtPersistent.clear();
+	RtPersistentViews.clear();
 }
 
 void Device::Destroy_Grass_Resources(void)

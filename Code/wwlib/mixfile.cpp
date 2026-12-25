@@ -113,6 +113,14 @@ MixFileFactoryClass::MixFileFactoryClass( const char * mix_filename, FileFactory
 		}
 
 		//
+		//	OpenW3D: a damaged file: more entries than the rest of it can hold, or fewer than none
+		//
+		if ( IsValid ) {
+			const int left = header.header_offset >= 0 ? file->Size() - header.header_offset - int( sizeof( FileCount ) ) : 0;
+			IsValid = ( FileCount >= 0 && FileCount <= left / int( sizeof( FileInfoStruct ) ) );
+		}
+
+		//
 		//	Read the array of data headers
 		//
 		if ( IsValid ) {

@@ -44,6 +44,15 @@ One player reports it running with Proton on Linux; not tested by us.
 
 NVIDIA DLSS and AMD FSR are optional. They are not part of this repository or the setup: if you choose them, the setup shows the vendor's licence and downloads the files from NVIDIA or AMD. Otherwise the game uses its own upscaler.
 
+## New in version 0.2.1
+- Fixed: a crash on 4K screens as soon as Options or Load Game was opened, and a crash at the start on screens with more than about 3000 lines.
+- Fixed: values set by hand in `openw3d.ini`, such as a frame limit of 90, were replaced when the Enhancements tab was opened and closed.
+- Fixed: walls of the previous level stayed in the ray traced lighting for some seconds after a level change.
+- Fixed: a small memory leak with every movie.
+- If the graphics driver is reset, the game now shows a message and quits instead of running on with a frozen picture.
+- Damaged picture files (TGA) and archives (MIX) are refused instead of crashing the game.
+- More reliable ray tracing when the graphics memory is full.
+
 ## New in version 0.2.0
 
 - Ray traced lighting and volumetric fog are much faster. On an RTX 5080 at 2560 x 1440 with DLSS, the intro of mission 1 now runs at about 160 instead of 64 fps with everything on; places that were fast before gain less. The volumetric fog has quality levels.

@@ -287,6 +287,9 @@ FFMpegMovieClass::FFMpegMovieClass(const char *filename, const char *subtitlenam
 
 FFMpegMovieClass::~FFMpegMovieClass()
 {
+	av_frame_free(&CurrentFrame);
+	sws_freeContext(ScalingContext);
+
 	if (Bink == nullptr) {
 		return;
 	}

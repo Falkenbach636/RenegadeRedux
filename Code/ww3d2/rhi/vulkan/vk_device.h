@@ -239,7 +239,9 @@ public:
 	ULONG AddRef(void) override { return ++Refs; }
 	ULONG Release(void) override;
 
-	HRESULT TestCooperativeLevel(void) override { return D3D_OK; }
+	HRESULT TestCooperativeLevel(void) override { return DeviceLost ? D3DERR_DEVICELOST : D3D_OK; }
+	bool DeviceLost = false;		// for good: the driver was reset, or refused a frame (Check_Lost)
+	bool Check_Lost(VkResult result, const char *where);
 	HRESULT Reset(D3DPRESENT_PARAMETERS *params) override;
 	HRESULT Present(const RECT *src, const RECT *dst, HWND dest_window, const RGNDATA *dirty) override;
 	HRESULT BeginScene(void) override { return D3D_OK; }

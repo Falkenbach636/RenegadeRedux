@@ -79,15 +79,25 @@ static const struct { int Percent; const unichar_t *Name; const unichar_t *DlssN
 	{ 33,  U_CHAR("33%"),           U_CHAR("33% (Ultra perf.)"),   U_CHAR("33% (Ultra perf.)") },
 };
 
-// Fills the render scale list with the names for this upscaler (RhiUpscaler value), selecting the
-// choice nearest 'percent'.
+// A value set by hand in openw3d.ini that the list doesn't offer gets an entry of its own: without it, opening
+// and closing the menu would change the setting.
+static int Add_Own_Choice (ComboBoxCtrlClass *combo, const unichar_t *format, int value)
+{
+	WideStringClass name;
+	name.Format (format, value);
+	const int index = combo->Add_String (name);
+	combo->Set_Item_Data (index, uintptr_t(value));
+	return index;
+}
+
+// Fills the render scale list with the names for this upscaler (RhiUpscaler value), selecting 'percent'.
 static void Fill_Render_Scale_Combo (ComboBoxCtrlClass *combo, int upscaler, int percent)
 {
 	if (combo == nullptr) {
 		return;
 	}
 	combo->Reset_Content ();
-	int selected = 0;
+	int selected = -1;
 	for (int i = 0; i < int(ARRAYSIZE(RenderScales)); ++i) {
 		const unichar_t *name = RenderScales[i].Name;
 		if (upscaler == int(RhiUpscaler::DLSS)) {
@@ -97,11 +107,11 @@ static void Fill_Render_Scale_Combo (ComboBoxCtrlClass *combo, int upscaler, int
 		}
 		combo->Add_String (Local_Text (name));
 		combo->Set_Item_Data (i, uintptr_t(RenderScales[i].Percent));
-		if (std::abs (RenderScales[i].Percent - percent) < std::abs (RenderScales[selected].Percent - percent)) {
+		if (RenderScales[i].Percent == percent) {
 			selected = i;
 		}
 	}
-	combo->Set_Curr_Sel (selected);
+	combo->Set_Curr_Sel (selected >= 0 ? selected : Add_Own_Choice (combo, U_CHAR("%d%%"), percent));
 }
 
 // FOV (0 = original in its right proportions, 1 = original stretched from 4:3), HUD scale (percent, 0 = automatic) and frame limit (0 = off) choices.
@@ -126,12 +136,12 @@ static const struct { int Value; const unichar_t *Name; } FpsChoices[] = {
 };
 
 template <typename T, int N>
-static void Fill_Choice_Combo (ComboBoxCtrlClass *combo, const T (&choices)[N], int current)
+static void Fill_Choice_Combo (ComboBoxCtrlClass *combo, const T (&choices)[N], int current, const unichar_t *format = U_CHAR("%d"))
 {
 	if (combo == nullptr) {
 		return;
 	}
-	int selected = 0;
+	int selected = -1;
 	for (int i = 0; i < N; ++i) {
 		combo->Add_String (Local_Text (choices[i].Name));
 		combo->Set_Item_Data (i, uintptr_t(choices[i].Value));
@@ -139,7 +149,7 @@ static void Fill_Choice_Combo (ComboBoxCtrlClass *combo, const T (&choices)[N], 
 			selected = i;
 		}
 	}
-	combo->Set_Curr_Sel (selected);
+	combo->Set_Curr_Sel (selected >= 0 ? selected : Add_Own_Choice (combo, format, current));
 }
 
 static bool Get_Choice (ComboBoxCtrlClass *combo, int &value)
@@ -666,9 +676,9 @@ DlgConfigEnhancementsTabClass::On_Init_Dialog (void)
 	Check_Dlg_Button (IDC_REVERB_CHECK, cUserOptions::Reverb.Get () != 0);
 	Check_Dlg_Button (IDC_DEBRIS_CHECK, cUserOptions::Debris.Get () != 0);
 	Get_Dlg_Item (IDC_RESTART_NOTE)->Set_Text_Color (Vector3 (1.0F, 1.0F, 1.0F));
-	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_DRAW_DISTANCE_COMBO), DrawDistanceChoices, cUserOptions::DrawDistance.Get ());
+	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_DRAW_DISTANCE_COMBO), DrawDistanceChoices, cUserOptions::DrawDistance.Get (), U_CHAR("%d%%"));
 	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_FOV_COMBO), FovChoices, cUserOptions::FieldOfView.Get ());
-	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_HUD_SCALE_COMBO), HudChoices, cUserOptions::HudScale.Get ());
+	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_HUD_SCALE_COMBO), HudChoices, cUserOptions::HudScale.Get (), U_CHAR("%d%%"));
 	Fill_Choice_Combo ((ComboBoxCtrlClass *)Get_Dlg_Item (IDC_MAX_FPS_COMBO), FpsChoices, cUserOptions::MaxFps.Get ());
 
 	ChildDialogClass::On_Init_Dialog ();

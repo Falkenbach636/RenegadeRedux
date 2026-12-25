@@ -771,11 +771,24 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS *params)
 /*
 ** Frames
 */
+// After a reset of the graphics driver nothing runs on this device any more. Nothing is submitted from then on,
+// and Present tells the game, which shows a message and quits (Commando/mainloop.cpp).
+bool Device::Check_Lost(VkResult result, const char *where)
+{
+	if (result == VK_ERROR_DEVICE_LOST && !DeviceLost) {
+		DeviceLost = true;
+		Log("%s: device lost, rendering stops%c", where, 10);
+	}
+	return DeviceLost;
+}
+
 void Device::Begin_Frame(void)
 {
 	Frame &frame = Frames[FrameIndex];
 	const double fence_start = PerfLog ? Perf_Now() : 0.0;
-	vkWaitForFences(Dev, 1, &frame.Fence, VK_TRUE, UINT64_MAX);
+	if (!DeviceLost) {
+		Check_Lost(vkWaitForFences(Dev, 1, &frame.Fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+	}
 	if (PerfLog) PerfFence += Perf_Now() - fence_start;
 	Release_Deferred(frame);
 	vkResetCommandPool(Dev, frame.Pool, 0);
@@ -798,6 +811,9 @@ void Device::Submit_Frame(VkSemaphore wait, VkSemaphore signal)
 	Barrier_All(frame.Main);
 	vkEndCommandBuffer(frame.Upload);
 	vkEndCommandBuffer(frame.Main);
+	if (DeviceLost) {
+		return;
+	}
 
 	const VkCommandBuffer buffers[2] = { frame.Upload, frame.Main };
 	const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -810,8 +826,11 @@ void Device::Submit_Frame(VkSemaphore wait, VkSemaphore signal)
 	submit.signalSemaphoreCount = signal ? 1 : 0;
 	submit.pSignalSemaphores = &signal;
 	vkResetFences(Dev, 1, &frame.Fence);
-	if (vkQueueSubmit(Queue, 1, &submit, frame.Fence) != VK_SUCCESS) {
-		Log("vkQueueSubmit failed\n");
+	const VkResult submitted = vkQueueSubmit(Queue, 1, &submit, frame.Fence);
+	if (submitted != VK_SUCCESS) {
+		// Whatever the reason: this frame's fence is never signalled, waiting for it would hang the game.
+		Log("vkQueueSubmit failed (%d), rendering stops%c", int(submitted), 10);
+		DeviceLost = true;
 	}
 }
 
@@ -1156,6 +1175,11 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 	}
 	SetRenderPhase(RhiRenderPhase::DEFAULT);
 	End_Rendering();
+	if (DeviceLost) {
+		Submit_Frame(VK_NULL_HANDLE, VK_NULL_HANDLE);	// only ends the command buffers
+		Begin_Frame();
+		return D3DERR_DEVICELOST;
+	}
 	Frame &frame = Frames[FrameIndex];
 
 	if (Swapchain == VK_NULL_HANDLE) {
@@ -1169,6 +1193,7 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 		acquired = vkAcquireNextImageKHR(Dev, Swapchain, UINT64_MAX, frame.Acquired, VK_NULL_HANDLE, &image_index);
 	}
 	if (PerfLog) PerfAcquire += Perf_Now() - acquire_start;
+	Check_Lost(acquired, "vkAcquireNextImageKHR");
 	if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
 		// Window resized or minimised: submit the work, rebuild the swapchain next frame.
 		Submit_Frame(VK_NULL_HANDLE, VK_NULL_HANDLE);
@@ -1177,7 +1202,7 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 		FrameIndex = (FrameIndex + 1) % FRAME_COUNT;
 		++FrameNumber;
 		Begin_Frame();
-		return D3D_OK;
+		return DeviceLost ? D3DERR_DEVICELOST : D3D_OK;
 	}
 
 	// Blit the back buffer to the swapchain image.
@@ -1253,6 +1278,7 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 	Reflex_Present_Start();
 	const VkResult presented = vkQueuePresentKHR(Queue, &present);
 	Reflex_Present_End();
+	Check_Lost(presented, "vkQueuePresentKHR");
 	if (PerfLog) {
 		const double now = Perf_Now();
 		PerfPresent += now - present_start;
@@ -1276,7 +1302,7 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 	FrameIndex = (FrameIndex + 1) % FRAME_COUNT;
 	++FrameNumber;
 	Begin_Frame();
-	return D3D_OK;
+	return DeviceLost ? D3DERR_DEVICELOST : D3D_OK;
 }
 
 /*

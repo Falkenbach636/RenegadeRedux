@@ -809,8 +809,10 @@ Render2DSentenceClass::Allocate_New_Surface (const unichar_t *text)
 	// Calculate the width of the text
 	//
 	int text_width = 0;
+	int char_width = 0;
 	for (int index = 0; text[index] != 0; index ++) {
 		text_width += Font->Get_Char_Spacing (text[index]);
+		char_width = std::max (char_width, Font->Get_Char_Spacing (text[index]));
 	}
 
 	int char_height = Font->Get_Char_Height ();
@@ -853,6 +855,13 @@ Render2DSentenceClass::Allocate_New_Surface (const unichar_t *text)
 	//	Use whichever is larger, the hint or the calculated size
 	//
 	CurrTextureSize = std::max (TextureSizeHint, CurrTextureSize);
+
+	//
+	//	OpenW3D: the title letters are taller than 256 pixels above about 3000 lines, each must fit
+	//
+	while (CurrTextureSize <= std::max (char_height, char_width)) {
+		CurrTextureSize *= 2;
+	}
 
 	//
 	//	Release our extra hold on the old surface
@@ -1063,8 +1072,7 @@ FontCharsClass::FontCharsClass (void) :
 	UnicodeCharArray( nullptr ),
 	FirstUnicodeChar( 0xFFFF ),
 	LastUnicodeChar( 0 ),
-	IsBold (false),
-	BufferList(sizeof(PreAllocatedBufferList)/sizeof(uint16*),PreAllocatedBufferList)
+	IsBold (false)
 {
 	::memset( ASCIICharArray, 0, sizeof (ASCIICharArray) );
 
@@ -1405,8 +1413,10 @@ FontCharsClass::Update_Current_Buffer (int char_width)
 	//	Do we need to create a new surface?
 	//
 	if (needs_new_buffer) {
-		uint16 *new_buffer = new uint16[CHAR_BUFFER_LEN];
-		memset(new_buffer, 0, sizeof(uint16) * CHAR_BUFFER_LEN);
+		// OpenW3D: one letter can be larger than that (8K)
+		const int buffer_len = std::max (CHAR_BUFFER_LEN, char_width * CharHeight);
+		uint16 *new_buffer = new uint16[buffer_len];
+		memset(new_buffer, 0, sizeof(uint16) * buffer_len);
 		BufferList.Add( new_buffer );
 		CurrPixelOffset = 0;
 	}

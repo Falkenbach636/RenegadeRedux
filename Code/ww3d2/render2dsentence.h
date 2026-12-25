@@ -116,7 +116,6 @@ private:
 	//
 	StringClass							Name;
 	DynamicVectorClass<uint16 *>	BufferList;
-	uint16*								PreAllocatedBufferList[16];	// We'll use this with BufferList first
 	int									CurrPixelOffset;
 	int									CharHeight;
 	int									PointSize;

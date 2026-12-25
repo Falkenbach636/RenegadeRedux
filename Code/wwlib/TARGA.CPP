@@ -64,6 +64,7 @@
 #ifndef TGA_USES_WWLIB_FILE_CLASSES
 #include <stdio.h>
 #endif
+#include <limits.h>
 #include <malloc.h>
 #include <memory.h>
 #include <string.h>
@@ -350,6 +351,17 @@ void Targa::Close(void)
 *
 ****************************************************************************/
 
+// OpenW3D: a damaged file must not get past the buffers: no negative sizes, and that of the picture fits an int.
+// (Width 0 is allowed: mct_screen-fx.tga of the game has it.)
+static bool Is_Header_Valid(const TGAHeader& header)
+{
+	const long long size = (long long)header.Width * header.Height * TGA_BytesPerPixel(header.PixelDepth);
+	if (header.Width < 0 || header.Height < 0 || size < 0 || size > INT_MAX) {
+		return false;
+	}
+	return header.ColorMapType != 1 || (header.CMapStart >= 0 && header.CMapLength >= 0 && header.CMapDepth >= 0);
+}
+
 int Targa::Load(const char* name, char* palette, char* image,bool invert_image)
 {
 	int size;
@@ -359,8 +371,12 @@ int Targa::Load(const char* name, char* palette, char* image,bool invert_image)
 	/* Open the Targa */
 	if (Open(name, TGA_READMODE) == 0) {
 
+		if (!Is_Header_Valid(Header)) {
+			error = TGAERR_READ;
+		}
+
 		/* Process ColorMap (palette) */
-		if (Header.ColorMapType == 1) {
+		if (!error && Header.ColorMapType == 1) {
 
 			depth = (Header.CMapDepth >> 3);
 			size = (Header.CMapLength * depth);
@@ -492,8 +508,12 @@ int Targa::Load(const char* name, int flags, bool invert_image)
 	/* Open the file to get the header. */
 	if (Open(name, TGA_READMODE) == 0) {
 
+		if (!Is_Header_Valid(Header)) {
+			error = TGAERR_READ;
+		}
+
 		/* Allocate palette memory if requested to and the targa has one. */
-		if ((flags & TGAF_PAL) && (Header.ColorMapType == 1)) {
+		if (!error && (flags & TGAF_PAL) && (Header.ColorMapType == 1)) {
 
 			/* Dispose of any previous palette. */
 			if ((mPalette != nullptr) && (mFlags & TGAF_PAL)) {
@@ -506,7 +526,8 @@ int Targa::Load(const char* name, int flags, bool invert_image)
 			if ((mPalette == nullptr) && !(mFlags & TGAF_PAL)) {
 
 				/* Compute the size of the palette from the targa header. */
-				size = (Header.CMapLength * (Header.CMapDepth >> 3));
+				/* (loading skips the entries before CMapStart) */
+				size = ((Header.CMapStart + Header.CMapLength) * (Header.CMapDepth >> 3));
 
 				if (size != 0) {
 					/* Allocate memory for the palette. */
@@ -1036,6 +1057,11 @@ int Targa::DecodeImage()
 				{
 				count &= 0x7F;
 				count++;
+				if (count > pixel_count)
+					{
+					error = TGAERR_READ;
+					break;
+					}
 
 				/* Read in run pixel. */
 				if (File_Read(image, depth) == depth)
@@ -1054,6 +1080,11 @@ int Targa::DecodeImage()
 			else
 				{
 				count++;
+				if (count > pixel_count)
+					{
+					error = TGAERR_READ;
+					break;
+					}
 				size = (count * depth);
 
 				/* Read in raw pixels. */
